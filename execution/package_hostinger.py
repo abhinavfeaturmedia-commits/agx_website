@@ -61,7 +61,7 @@ def package_deployment(output_zip_name="agx-hostinger-deploy.zip"):
         pkg_data["devDependencies"] = {}
 
         # Retain only essential backend runtime dependencies for Express + MySQL server
-        essential_server_deps = ["express", "cors", "dotenv", "mysql2"]
+        essential_server_deps = ["express", "cors", "dotenv", "mysql2", "multer"]
         current_deps = pkg_data.get("dependencies", {})
         production_deps = {k: v for k, v in current_deps.items() if k in essential_server_deps}
 
@@ -73,6 +73,8 @@ def package_deployment(output_zip_name="agx-hostinger-deploy.zip"):
             production_deps["dotenv"] = "^18.0.7"
         if "mysql2" not in production_deps:
             production_deps["mysql2"] = "^3.24.5"
+        if "multer" not in production_deps:
+            production_deps["multer"] = "^2.4.0"
 
         pkg_data["dependencies"] = production_deps
 
@@ -88,10 +90,17 @@ def package_deployment(output_zip_name="agx-hostinger-deploy.zip"):
         ("public", staging_dir / "public")
     ]
 
+    def ignore_dev_artifacts(_dir, files):
+        ignored = []
+        for name in files:
+            if name in ("local_crm_db.json", "__pycache__", ".DS_Store"):
+                ignored.append(name)
+        return ignored
+
     for src_name, dest_path in dirs_to_copy:
         src = workspace_root / src_name
         if src.exists():
-            shutil.copytree(src, dest_path, dirs_exist_ok=True)
+            shutil.copytree(src, dest_path, dirs_exist_ok=True, ignore=ignore_dev_artifacts)
             print(f"  + Copied directory {src_name}/")
 
     # Sync dist files directly into staging public folder as well

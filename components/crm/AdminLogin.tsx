@@ -39,12 +39,16 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
   const [clientToken, setClientToken] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpChallengeToken, setTotpChallengeToken] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [shakeTrigger, setShakeTrigger] = useState(0);
+  const [existingStaff, setExistingStaff] = useState<UserProfile | null>(() => authService.getStaffSession());
 
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const totpRef = useRef<HTMLInputElement>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
 
   const handleGatewaySwitch = (target: GatewayType) => {
@@ -63,6 +67,31 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
     e.preventDefault();
     setErrorMessage('');
 
+    if (totpChallengeToken) {
+      const cleanTotp = totpCode.replace(/\s+/g, '');
+      if (!/^\d{6}$/.test(cleanTotp)) {
+        setErrorMessage('Please enter the 6-digit code from your authenticator app.');
+        setShakeTrigger((prev) => prev + 1);
+        totpRef.current?.focus();
+        return;
+      }
+      setIsLoading(true);
+      const { profile, error } = await authService.signIn(email, password, rememberMe, {
+        totpCode: cleanTotp,
+        challengeToken: totpChallengeToken
+      });
+      if (error) {
+        setErrorMessage(error.message || 'Invalid authenticator code.');
+        setShakeTrigger((prev) => prev + 1);
+        toast.error('2FA Verification Failed', error.message);
+      } else if (profile) {
+        toast.success('Access Granted', `Welcome back, ${profile.fullName}`);
+        onLoginSuccess(profile.role, profile);
+      }
+      setIsLoading(false);
+      return;
+    }
+
     if (!email.trim()) {
       setErrorMessage('Please enter your work email address.');
       setShakeTrigger((prev) => prev + 1);
@@ -78,8 +107,13 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
     }
 
     setIsLoading(true);
-    const { profile, error } = await authService.signIn(email, password);
-    if (error) {
+    const { profile, requiresTotp, challengeToken, error } = await authService.signIn(email, password, rememberMe);
+    if (requiresTotp && challengeToken) {
+      setTotpChallengeToken(challengeToken);
+      setTotpCode('');
+      toast.info('Two-Factor Verification Required', 'Enter the 6-digit code from your authenticator app.');
+      setTimeout(() => totpRef.current?.focus(), 40);
+    } else if (error) {
       setErrorMessage(error.message || 'Invalid credentials or staff account not found.');
       setShakeTrigger((prev) => prev + 1);
       toast.error('Sign In Failed', error.message);
@@ -109,10 +143,8 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
     }
   };
 
-  const existingStaff = authService.getStaffSession();
-
   return (
-    <div className="petalyx-theme min-h-screen w-full relative flex flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#e9eee0] text-[#121410] selection:bg-[#b4cd52] selection:text-[#121410]">
+    <div className="petalyx-theme min-h-dvh w-full relative flex flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#e9eee0] text-[#121410] selection:bg-[#b4cd52] selection:text-[#121410]">
       <CherryBlossomBackdrop petalCount={14} variant="day" showGlassSquares />
 
       <AuthGatewayHeader
@@ -224,6 +256,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
                         type="button"
                         onClick={() => {
                           authService.clearStaffSession();
+                          setExistingStaff(null);
                           setErrorMessage('');
                           toast.info('Session Cleared', 'You can now sign in with another account.');
                           setEmail('');
@@ -244,98 +277,154 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
                   noValidate
                   className="space-y-4"
                 >
-                  <div>
-                    <label
-                      htmlFor="staff-email"
-                      className="block text-[11px] font-semibold text-[#121410]/80 tracking-wide uppercase mb-1.5"
-                    >
-                      Work Email
-                    </label>
-                    <div className="relative flex items-center">
-                      <Mail
-                        size={15}
-                        aria-hidden="true"
-                        className="absolute left-3.5 text-[#121410]/45 pointer-events-none"
-                      />
-                      <input
-                        ref={emailRef}
-                        id="staff-email"
-                        name="email"
-                        type="email"
-                        autoComplete="username"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        value={email}
-                        onChange={(e) => {
-                          setEmail(e.target.value);
-                          if (errorMessage) setErrorMessage('');
-                        }}
-                        required
-                        aria-invalid={Boolean(errorMessage && !email.trim())}
-                        enterKeyHint="next"
-                        placeholder="name@agxperience.com"
-                        className="petalyx-input pl-10 pr-4 py-2.5"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label
-                        htmlFor="staff-password"
-                        className="block text-[11px] font-semibold text-[#121410]/80 tracking-wide uppercase"
-                      >
-                        Password
-                      </label>
-                      <span className="text-[10px] font-mono text-[#121410]/45">MySQL RBAC</span>
-                    </div>
-                    <div className="relative flex items-center">
-                      <Lock
-                        size={15}
-                        aria-hidden="true"
-                        className="absolute left-3.5 text-[#121410]/45 pointer-events-none"
-                      />
-                      <input
-                        ref={passwordRef}
-                        id="staff-password"
-                        name="password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="current-password"
-                        value={password}
-                        onChange={(e) => {
-                          setPassword(e.target.value);
-                          if (errorMessage) setErrorMessage('');
-                        }}
-                        required
-                        aria-invalid={Boolean(errorMessage && !password.trim())}
-                        enterKeyHint="done"
-                        placeholder="••••••••••••"
-                        className="petalyx-input pl-10 pr-12 py-2.5"
-                      />
+                  {totpChallengeToken ? (
+                    <div className="space-y-3">
+                      <div className="p-3 rounded-xl bg-[var(--pill)] border border-[var(--lime)]/45 text-xs text-[#121410]/85 leading-relaxed">
+                        <strong className="block text-[#121410] font-semibold mb-0.5">Authenticator 2FA Verification</strong>
+                        Enter the 6-digit code from your authenticator app for <span className="font-semibold">{email}</span>.
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="staff-totp"
+                          className="block text-[11px] font-semibold text-[#121410]/80 tracking-wide uppercase mb-1.5"
+                        >
+                          6-Digit Authenticator Code
+                        </label>
+                        <div className="relative flex items-center">
+                          <KeyRound
+                            size={15}
+                            aria-hidden="true"
+                            className="absolute left-3.5 text-[#121410]/45 pointer-events-none"
+                          />
+                          <input
+                            ref={totpRef}
+                            id="staff-totp"
+                            name="one-time-code"
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            pattern="[0-9]{6}"
+                            maxLength={6}
+                            value={totpCode}
+                            onChange={(e) => {
+                              setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                              if (errorMessage) setErrorMessage('');
+                            }}
+                            required
+                            enterKeyHint="done"
+                            placeholder="123456"
+                            className="petalyx-input pl-10 pr-4 py-2.5 font-mono tracking-[0.35em] text-center text-base font-bold"
+                          />
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-pressed={showPassword}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2 p-2 rounded-lg text-[#121410]/45 hover:text-[#121410] transition-colors cursor-pointer"
+                        onClick={() => {
+                          setTotpChallengeToken('');
+                          setTotpCode('');
+                          setErrorMessage('');
+                        }}
+                        className="text-xs font-semibold text-[#121410]/65 hover:text-[#121410] underline cursor-pointer"
                       >
-                        {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                        &larr; Use a different account or password
                       </button>
                     </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label
+                          htmlFor="staff-email"
+                          className="block text-[11px] font-semibold text-[#121410]/80 tracking-wide uppercase mb-1.5"
+                        >
+                          Work Email
+                        </label>
+                        <div className="relative flex items-center">
+                          <Mail
+                            size={15}
+                            aria-hidden="true"
+                            className="absolute left-3.5 text-[#121410]/45 pointer-events-none"
+                          />
+                          <input
+                            ref={emailRef}
+                            id="staff-email"
+                            name="email"
+                            type="email"
+                            autoComplete="username"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            value={email}
+                            onChange={(e) => {
+                              setEmail(e.target.value);
+                              if (errorMessage) setErrorMessage('');
+                            }}
+                            required
+                            aria-invalid={Boolean(errorMessage && !email.trim())}
+                            enterKeyHint="next"
+                            placeholder="name@agxperience.com"
+                            className="petalyx-input pl-10 pr-4 py-2.5"
+                          />
+                        </div>
+                      </div>
 
-                  <div className="flex items-center justify-between text-xs text-[#121410]/70 pt-0.5">
-                    <label className="inline-flex items-center gap-2 cursor-pointer select-none py-1">
-                      <input
-                        type="checkbox"
-                        checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
-                        className="w-4 h-4 rounded border-[#dce3d1] accent-[var(--olive)] cursor-pointer"
-                      />
-                      <span>Remember session</span>
-                    </label>
-                  </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label
+                            htmlFor="staff-password"
+                            className="block text-[11px] font-semibold text-[#121410]/80 tracking-wide uppercase"
+                          >
+                            Password
+                          </label>
+                          <span className="text-[10px] font-mono text-[#121410]/45">MySQL RBAC</span>
+                        </div>
+                        <div className="relative flex items-center">
+                          <Lock
+                            size={15}
+                            aria-hidden="true"
+                            className="absolute left-3.5 text-[#121410]/45 pointer-events-none"
+                          />
+                          <input
+                            ref={passwordRef}
+                            id="staff-password"
+                            name="password"
+                            type={showPassword ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            value={password}
+                            onChange={(e) => {
+                              setPassword(e.target.value);
+                              if (errorMessage) setErrorMessage('');
+                            }}
+                            required
+                            aria-invalid={Boolean(errorMessage && !password.trim())}
+                            enterKeyHint="done"
+                            placeholder="••••••••••••"
+                            className="petalyx-input pl-10 pr-12 py-2.5"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-pressed={showPassword}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2 p-2 rounded-lg text-[#121410]/45 hover:text-[#121410] transition-colors cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs text-[#121410]/70 pt-0.5">
+                        <label className="inline-flex items-center gap-2 cursor-pointer select-none py-1">
+                          <input
+                            type="checkbox"
+                            checked={rememberMe}
+                            onChange={(e) => setRememberMe(e.target.checked)}
+                            className="w-4 h-4 rounded border-[#dce3d1] accent-[var(--olive)] cursor-pointer"
+                          />
+                          <span>Remember session</span>
+                        </label>
+                      </div>
+                    </>
+                  )}
 
                   {errorMessage && (
                     <div
@@ -357,7 +446,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
                     ) : (
                       <>
                         <Shield size={14} aria-hidden="true" />
-                        <span>Sign In to Staff Gateway</span>
+                        <span>{totpChallengeToken ? 'Verify & Sign In' : 'Sign In to Staff Gateway'}</span>
                       </>
                     )}
                   </button>

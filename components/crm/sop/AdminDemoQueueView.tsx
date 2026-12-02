@@ -1,17 +1,29 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Calendar, Clock, Video, CheckCircle2, User, Building, Phone, AlertCircle, Plus, ExternalLink, MessageSquare } from 'lucide-react';
-import { DemoBookingRequest } from '../../../types/crm';
+import { DemoBookingRequest, UserProfile } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
+import { CustomSelect } from '../../ui/CustomSelect';
 
 interface AdminDemoQueueViewProps {
   demoRequests: DemoBookingRequest[];
   onUpdateDemo: (id: string, updates: Partial<DemoBookingRequest>) => void;
+  teamMembers?: UserProfile[];
 }
 
 export const AdminDemoQueueView: React.FC<AdminDemoQueueViewProps> = ({
   demoRequests,
-  onUpdateDemo
+  onUpdateDemo,
+  teamMembers = []
 }) => {
+  const techLeadOptions = useMemo(() => {
+    const base = teamMembers
+      .filter(m => m.isActive !== false)
+      .map(m => `${m.fullName} (${m.role})`);
+    const defaults = ['Abhinav (Technical Lead)', 'Engineering Team'];
+    const merged = Array.from(new Set([...base, ...defaults]));
+    return merged.map(label => ({ value: label, label }));
+  }, [teamMembers]);
+
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [activeEditingId, setActiveEditingId] = useState<string | null>(null);
   const [editMeetingLink, setEditMeetingLink] = useState<string>('');
@@ -27,21 +39,26 @@ export const AdminDemoQueueView: React.FC<AdminDemoQueueViewProps> = ({
   const handleStartEdit = (req: DemoBookingRequest) => {
     setActiveEditingId(req.id);
     setEditMeetingLink(req.meetingLink || '');
-    setEditTechLead(req.assignedTechLead || 'Abhinav (Technical Lead)');
+    setEditTechLead(req.assignedTechLead || techLeadOptions[0]?.value || 'Abhinav (Technical Lead)');
     setEditConfirmedSlot(req.confirmedSlot || req.slotPreference1 || '');
     setEditDemoNotes(req.demoNotes || '');
   };
 
   const handleSaveDemo = (id: string, newStatus?: DemoBookingRequest['status']) => {
+    const rawLink = editMeetingLink.trim();
+    const normalizedLink = rawLink && !/^https?:\/\//i.test(rawLink) ? `https://${rawLink}` : rawLink;
+    if (newStatus === 'Confirmed' && !editConfirmedSlot.trim()) {
+      toast.warning('Demo Slot Required', 'Please confirm a date/time slot before confirming the demo booking.');
+      return;
+    }
     onUpdateDemo(id, {
-      meetingLink: editMeetingLink.trim() || undefined,
-      assignedTechLead: editTechLead.trim() || undefined,
-      confirmedSlot: editConfirmedSlot.trim() || undefined,
-      demoNotes: editDemoNotes.trim() || undefined,
+      meetingLink: normalizedLink,
+      assignedTechLead: editTechLead.trim(),
+      confirmedSlot: editConfirmedSlot.trim(),
+      demoNotes: editDemoNotes.trim(),
       status: newStatus || undefined
     });
     setActiveEditingId(null);
-    toast.success('Demo Updated', 'Demonstration details and status updated.');
   };
 
   return (
@@ -183,15 +200,13 @@ export const AdminDemoQueueView: React.FC<AdminDemoQueueViewProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
                         <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Assign AGX Technical Lead</label>
-                        <select
+                        <CustomSelect
                           value={editTechLead}
-                          onChange={e => setEditTechLead(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-semibold focus:outline-hidden focus:border-black"
-                        >
-                          <option value="Abhinav (Technical Lead)">Abhinav (Technical Lead)</option>
-                          <option value="Rohit (Solutions Architect)">Rohit (Solutions Architect)</option>
-                          <option value="Engineering Team">Engineering Team</option>
-                        </select>
+                          onChange={(val) => setEditTechLead(val)}
+                          ariaLabel="Assign AGX Technical Lead"
+                          triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold py-2"
+                          options={techLeadOptions}
+                        />
                       </div>
 
                       <div>
@@ -257,7 +272,7 @@ export const AdminDemoQueueView: React.FC<AdminDemoQueueViewProps> = ({
                     </div>
                     {req.meetingLink && (
                       <a
-                        href={req.meetingLink}
+                        href={/^https?:\/\//i.test(req.meetingLink) ? req.meetingLink : `https://${req.meetingLink}`}
                         target="_blank"
                         rel="noreferrer"
                         className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1"

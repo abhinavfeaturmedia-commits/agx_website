@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle2, AlertCircle, X, ShieldCheck, Clock, UserCheck, HelpCircle } from 'lucide-react';
 import { PartnerReferral, QualificationChecklist } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
 import { CustomSelect } from '../../ui/CustomSelect';
+import { NativeModal } from '../../ui/NativeModal';
 
 interface QualificationModalProps {
   referral: PartnerReferral;
@@ -20,10 +21,20 @@ export const QualificationModal: React.FC<QualificationModalProps> = ({
 }) => {
   const existing = referral.qualification;
 
+  const normalizeProcess = (raw?: string): 'Excel' | 'WhatsApp' | 'Manual Registers' | 'Existing Software' | 'Other' => {
+    const allowed = ['Excel', 'WhatsApp', 'Manual Registers', 'Existing Software', 'Other'] as const;
+    if (raw && (allowed as readonly string[]).includes(raw)) return raw as any;
+    if (raw?.toLowerCase().includes('whatsapp') && !raw?.toLowerCase().includes('excel')) return 'WhatsApp';
+    if (raw?.toLowerCase().includes('excel') || raw?.toLowerCase().includes('sheet')) return 'Excel';
+    if (raw?.toLowerCase().includes('register') || raw?.toLowerCase().includes('paper')) return 'Manual Registers';
+    if (raw?.toLowerCase().includes('software')) return 'Existing Software';
+    return 'Excel';
+  };
+
   const [targetCategoryFit, setTargetCategoryFit] = useState<boolean>(existing?.targetCategoryFit ?? true);
   const [identifiedProblem, setIdentifiedProblem] = useState<string>(existing?.identifiedProblem ?? referral.problemIdentified ?? '');
   const [currentProcess, setCurrentProcess] = useState<'Excel' | 'WhatsApp' | 'Manual Registers' | 'Existing Software' | 'Other'>(
-    existing?.currentProcess ?? (referral.currentProcess as any) ?? 'Excel'
+    normalizeProcess(existing?.currentProcess ?? referral.currentProcess)
   );
   const [decisionMakerConfirmed, setDecisionMakerConfirmed] = useState<boolean>(existing?.decisionMakerConfirmed ?? false);
   const [decisionMakerNameRole, setDecisionMakerNameRole] = useState<string>(existing?.decisionMakerNameRole ?? referral.clientName ?? '');
@@ -31,6 +42,20 @@ export const QualificationModal: React.FC<QualificationModalProps> = ({
   const [realisticTimeline, setRealisticTimeline] = useState<string>(existing?.realisticTimeline ?? 'Within 15 days');
   const [customizationFeasibilityApproved, setCustomizationFeasibilityApproved] = useState<boolean>(existing?.customizationFeasibilityApproved ?? true);
   const [notes, setNotes] = useState<string>(existing?.notes ?? '');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const q = referral.qualification;
+    setTargetCategoryFit(q?.targetCategoryFit ?? true);
+    setIdentifiedProblem(q?.identifiedProblem ?? referral.problemIdentified ?? '');
+    setCurrentProcess(normalizeProcess(q?.currentProcess ?? referral.currentProcess));
+    setDecisionMakerConfirmed(q?.decisionMakerConfirmed ?? false);
+    setDecisionMakerNameRole(q?.decisionMakerNameRole ?? referral.clientName ?? '');
+    setWillingnessToEvaluate(q?.willingnessToEvaluate ?? true);
+    setRealisticTimeline(q?.realisticTimeline ?? 'Within 15 days');
+    setCustomizationFeasibilityApproved(q?.customizationFeasibilityApproved ?? true);
+    setNotes(q?.notes ?? '');
+  }, [referral, isOpen]);
 
   if (!isOpen) return null;
 
@@ -64,21 +89,26 @@ export const QualificationModal: React.FC<QualificationModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="qualification-modal-title"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="w-full max-w-xl max-h-[90vh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
+        className="w-full max-w-xl max-h-[90dvh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 to-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#CCFF00]/20 text-black font-black flex items-center justify-center border border-[#CCFF00]/40">
+            <div className="w-10 h-10 rounded-2xl bg-[#CCFF00]/20 text-black font-black flex items-center justify-center border border-[#CCFF00]/40 shrink-0">
               <ShieldCheck size={20} className="text-black" />
             </div>
             <div>
-              <h3 className="font-extrabold text-base text-gray-900 font-['Outfit']">
+              <h3 id="qualification-modal-title" className="font-extrabold text-base text-gray-900 font-['Outfit']">
                 6-Point Qualification Standard
               </h3>
               <p className="text-xs text-gray-500">
@@ -87,8 +117,10 @@ export const QualificationModal: React.FC<QualificationModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close qualification modal"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors"
+            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
@@ -266,8 +298,7 @@ export const QualificationModal: React.FC<QualificationModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!isFormValid}
-              className="px-5 py-2.5 rounded-xl bg-black hover:bg-gray-800 disabled:opacity-40 text-white font-extrabold transition-all cursor-pointer shadow-md flex items-center gap-1.5"
+              className={`px-5 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-white font-extrabold transition-all cursor-pointer shadow-md flex items-center gap-1.5 ${!isFormValid ? 'opacity-80' : ''}`}
             >
               <CheckCircle2 size={14} className="text-[#CCFF00]" />
               Mark as Qualified
@@ -275,7 +306,7 @@ export const QualificationModal: React.FC<QualificationModalProps> = ({
           </div>
         </form>
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };
 

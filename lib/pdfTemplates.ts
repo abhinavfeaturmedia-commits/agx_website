@@ -1,34 +1,39 @@
-import { Invoice, Quotation, Partner, PartnerPayout } from '../types/crm';
+import { CompanySettings, Invoice, Quotation, Partner, PartnerPayout } from '../types/crm';
 import { AGX_BRANDMARK_BASE64 } from './agxLogoBase64';
 
-// Official AGX Corporate & Commercial Identity Constants (Verified via MSME Udyam & Maharashtra Shops & Establishment)
+// Official AGX Corporate & Commercial Identity Constants (Verified via MSME Udyam, GSTIN & Maharashtra Shops & Establishment)
 export const AGX_BRAND = {
   enterpriseName: 'AGXPERIENCE',
-  legalEntity: 'AGXPERIENCE (Proprietary Enterprise)',
+  legalEntity: 'AGXPERIENCE (Proprietorship)',
   companyName: 'AGXPERIENCE',
   brandShortName: 'AGX',
-  tagline: 'AI Automation & Systems Engineering',
+  tagline: 'AI Automation Services, Custom Software, CRM & ERP',
+  natureOfBusiness: 'AI Automation Services, Custom Software, CRM, ERP Company',
+  organisationType: 'Proprietorship',
+  businessSector: 'Private',
   proprietor: 'ABHINAV ASHOK GAIKWAD',
   signatoryName: 'ABHINAV ASHOK GAIKWAD',
   designation: 'Proprietor & Founder',
   signatoryTitle: 'Proprietor & Founder',
   udyamRegNo: 'UDYAM-MH-15-0283607',
   msmeCategory: 'Micro Enterprise (Services)',
+  shopActAppId: '101566322603',
   gumastaRegNo: '2631200320939846',
   pan: 'CKGPG8393E',
-  gstin: 'Exempt / Non-GST Registered (MSME Micro)',
+  gstin: '27CKGPG8393E1ZW',
   stateName: 'Maharashtra',
   stateCode: '27',
   district: 'Kolhapur',
-  addressLine1: 'Rankala Tower, Karvir, Kolhapur',
-  addressLine2: 'Maharashtra 416012, India',
+  addressLine1: '2011 A Word, Rankala Tower, Near Lotus Yatri Niwas',
+  addressLine2: 'Kolhapur, Maharashtra – 416012, India',
   phone: '+91 86691 97971',
-  email: 'abhinavagxprience@gmail.com',
-  billingEmail: 'abhinavagxprience@gmail.com',
+  secondaryPhone: '+91 86983 24316',
+  email: 'abhinav@agxperience.com',
+  billingEmail: 'abhinav@agxperience.com',
   website: 'https://agxperience.com',
   defaultSacCode: '998313',
   nicCode: '62099',
-  sacDescription: 'Information Technology Software Development & AI Engineering Services',
+  sacDescription: 'Other information technology and computer service activities n.e.c.',
   signaturePath: '/signature.png',
   signatureUrl: '/signature.png',
   paymentQrSquare: '/payment-qr-square.png',
@@ -37,17 +42,50 @@ export const AGX_BRAND = {
   brandmarkIcon: '/agx-brandmark-icon.png',
   brandmarkSvg: '/agx-brandmark.svg',
   bank: {
-    accountHolderName: 'ABHINAV ASHOK GAIKWAD',
-    bankName: 'Slice Small Finance Bank',
-    branch: 'Koramangala, Bangalore',
-    accountNumber: '033325222958361',
-    accountType: 'Current / Business Account',
+    accountHolderName: 'AGXPERIENCE',
+    bankName: 'slice Small Finance Bank',
+    branch: 'Koramangala, Bangalore branch',
+    accountNumber: '033311501092392',
+    accountType: 'Current Account',
     ifsc: 'NESF0000333',
-    alternateIfsc: 'NESF0000096',
-    upiId: '8669197971@slc',
-    alternateUpiId: '033325222958361@slice'
+    upiId: '8669197971@slc'
   }
 };
+
+let runtimeCompanyOverride: Partial<CompanySettings> | null = null;
+
+export function setActiveBrandConfig(settings?: Partial<CompanySettings> | null) {
+  runtimeCompanyOverride = settings ? { ...settings } : null;
+}
+
+export function getActiveBrandConfig() {
+  if (!runtimeCompanyOverride) return AGX_BRAND;
+  const ov = runtimeCompanyOverride;
+  return {
+    ...AGX_BRAND,
+    companyName: ov.companyName || AGX_BRAND.companyName,
+    enterpriseName: ov.enterpriseName || AGX_BRAND.enterpriseName,
+    legalEntity: ov.legalEntity || AGX_BRAND.legalEntity,
+    tagline: ov.tagline || AGX_BRAND.tagline,
+    website: ov.website || AGX_BRAND.website,
+    gstin: ov.gstin || AGX_BRAND.gstin,
+    pan: ov.pan || AGX_BRAND.pan,
+    defaultSacCode: ov.hsnDefault || AGX_BRAND.defaultSacCode,
+    addressLine1: ov.address || AGX_BRAND.addressLine1,
+    addressLine2: ov.address ? '' : AGX_BRAND.addressLine2,
+    signatoryName: ov.signatoryName || AGX_BRAND.signatoryName,
+    designation: ov.designation || AGX_BRAND.designation,
+    signatoryTitle: ov.designation || AGX_BRAND.signatoryTitle,
+    bank: {
+      ...AGX_BRAND.bank,
+      bankName: ov.bankName || AGX_BRAND.bank.bankName,
+      accountHolderName: ov.accountHolderName || AGX_BRAND.bank.accountHolderName,
+      accountNumber: ov.accountNumber || AGX_BRAND.bank.accountNumber,
+      ifsc: ov.ifsc || AGX_BRAND.bank.ifsc,
+      upiId: ov.upiId || AGX_BRAND.bank.upiId,
+    },
+  };
+}
 
 /**
  * Executive Human Date Formatter
@@ -77,6 +115,30 @@ export function formatDisplayDate(dateStr?: string): string {
     // fallback
   }
   return String(dateStr);
+}
+
+/**
+ * HTML character escaping for untrusted fields embedded in printable HTML documents.
+ */
+export function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function getCurrencyMeta(currency?: string): { code: string; symbol: string; locale: string; label: string } {
+  const code = String(currency || 'INR').toUpperCase();
+  const map: Record<string, { code: string; symbol: string; locale: string; label: string }> = {
+    INR: { code: 'INR', symbol: '₹', locale: 'en-IN', label: 'INR (₹)' },
+    USD: { code: 'USD', symbol: '$', locale: 'en-US', label: 'USD ($)' },
+    EUR: { code: 'EUR', symbol: '€', locale: 'en-IE', label: 'EUR (€)' },
+    GBP: { code: 'GBP', symbol: '£', locale: 'en-GB', label: 'GBP (£)' },
+  };
+  return map[code] || { code, symbol: `${code} `, locale: 'en-US', label: code };
 }
 
 /**
@@ -837,6 +899,128 @@ export const DOCUMENT_CSS = `
     color: #86868B;
   }
 
+  /* Partner Payout Voucher Layout & Typography Extensions */
+  .doc-badge-column {
+    text-align: right;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .doc-type-pill {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #1D1D1F;
+    color: #CCFF00;
+  }
+
+  .doc-id {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    font-weight: 700;
+    color: #1D1D1F;
+  }
+
+  .doc-date-line {
+    font-size: 9px;
+    color: #515154;
+  }
+
+  .parties-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+
+  .party-card {
+    background: #FAFAFA;
+    border: 1px solid #E5E5EA;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+
+  .party-label {
+    font-size: 8.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #86868B;
+    margin-bottom: 4px;
+  }
+
+  .party-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #1D1D1F;
+    margin-bottom: 6px;
+  }
+
+  .party-lines {
+    font-size: 9.5px;
+    line-height: 1.5;
+    color: #515154;
+  }
+
+  .bottom-financial-band {
+    display: grid;
+    grid-template-columns: 1fr 270px;
+    gap: 16px;
+    margin-top: 16px;
+    margin-bottom: 16px;
+    align-items: start;
+  }
+
+  .words-container {
+    background: #F5F5F7;
+    border: 1px solid #E5E5EA;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+
+  .words-label {
+    font-size: 8.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: #86868B;
+    margin-bottom: 3px;
+  }
+
+  .words-text {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #1D1D1F;
+  }
+
+  .legal-disclaimer {
+    font-size: 8.5px;
+    line-height: 1.5;
+    color: #6E6E73;
+  }
+
+  .item-desc-title {
+    font-weight: 600;
+    color: #1D1D1F;
+    font-size: 10px;
+  }
+
+  .item-desc-sub {
+    font-size: 9px;
+    color: #6E6E73;
+    margin-top: 2px;
+  }
+
+  .text-muted {
+    color: #6E6E73;
+  }
+
   /* Page Footer */
   .page-footer {
     margin-top: 20px;
@@ -895,9 +1079,9 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
   const defaultHsn = invoice.hsnSacCode || AGX_BRAND.defaultSacCode;
 
   // Tax split
-  const cgstAmount = isGst && gstType === 'CGST_SGST' ? Math.round((invoice.tax || 0) / 2) : (invoice.cgst || 0);
-  const sgstAmount = isGst && gstType === 'CGST_SGST' ? Math.round((invoice.tax || 0) / 2) : (invoice.sgst || 0);
-  const igstAmount = isGst && gstType === 'IGST' ? (invoice.tax || 0) : (invoice.igst || 0);
+  const cgstAmount = isGst ? (gstType === 'CGST_SGST' ? Math.round((invoice.tax || 0) / 2) : (invoice.cgst || 0)) : 0;
+  const sgstAmount = isGst ? (gstType === 'CGST_SGST' ? Math.round((invoice.tax || 0) / 2) : (invoice.sgst || 0)) : 0;
+  const igstAmount = isGst ? (gstType === 'IGST' ? (invoice.tax || 0) : (invoice.igst || 0)) : 0;
 
   const balanceDue = Math.max(0, (invoice.total || 0) - (invoice.paidAmount || 0));
   const amountWords = numberToIndianWords(invoice.total || 0);
@@ -921,15 +1105,34 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
     ? 'status-dot-overdue'
     : 'status-dot-sent';
 
-  const clientName = invoice.clientName || 'Counterparty';
+  const curr = getCurrencyMeta(invoice.currency);
+  const fmtMoney = (n: unknown) => `${curr.symbol}${Number(n || 0).toLocaleString(curr.locale)}`;
+  const clientName = escapeHtml(invoice.clientName || 'Counterparty');
+  const safeInvoiceNumber = escapeHtml(invoice.invoiceNumber);
+  const safeQuoteNumber = escapeHtml(invoice.quotationNumber);
+  const safeStatus = escapeHtml(invoice.status);
+  const safeContactPerson = escapeHtml(invoice.contactPerson || invoice.clientName || 'Counterparty');
+  const safeClientGstin = escapeHtml(effectiveClientGstin);
+  const safeProjectName = escapeHtml(invoice.projectName || 'AI Systems Engineering & Bespoke Automation');
+  const safeClientEmail = escapeHtml(invoice.clientEmail || 'Direct Counterparty Ledger');
+  const safeTerms = escapeHtml(invoice.termsConditions || (isGst
+    ? `1. Remittance Terms: Net payment is due within 15 calendar days from the date of invoice issuance.
+2. Mode of Settlement: Direct electronic transfer (IMPS / NEFT / RTGS) or instant UPI to ${AGX_BRAND.bank.bankName}.
+3. Tax Compliance: Issued under GSTIN ${AGX_BRAND.gstin} and Government of India MSME Micro Enterprise Udyam framework.
+4. Late Settlement: Overdue accounts may be subject to commercial interest in accordance with the MSMED Act, 2006.`
+    : `1. Remittance Terms: Net payment is due within 15 calendar days from the date of invoice issuance.
+2. Mode of Settlement: Direct electronic transfer (IMPS / NEFT / RTGS) or instant UPI to ${AGX_BRAND.bank.bankName}.
+3. Statutory Scheme: Issued under Government of India MSME Micro Enterprise Udyam framework; non-GST / export supply.
+4. Late Settlement: Overdue accounts may be subject to commercial interest in accordance with the MSMED Act, 2006.`));
+  const formattedWords = curr.code === 'INR' ? escapeHtml(amountWords) : `${curr.code} ${Number(invoice.total || 0).toLocaleString(curr.locale)}`;
 
   return `
     <!DOCTYPE html>
     <html lang="en">
     <head>
       <meta charset="utf-8" />
-      <title>${isGst ? 'Tax Invoice' : 'Commercial Invoice'} - ${invoice.invoiceNumber} - AGX</title>
-      <base href="${typeof window !== 'undefined' ? window.location.origin : ''}/" />
+      <title>${isGst ? 'Tax Invoice' : 'Commercial Invoice'} - ${safeInvoiceNumber} - AGX</title>
+      <base href="${typeof window !== 'undefined' ? escapeHtml(window.location.origin) : ''}/" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <style>${DOCUMENT_CSS}</style>
     </head>
@@ -940,26 +1143,26 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
           <div class="brand-left">
             ${getAgxLogoSvg(44)}
             <div class="brand-details">
-              <h1>${AGX_BRAND.enterpriseName}</h1>
-              <p class="company-legal">${AGX_BRAND.legalEntity} &bull; ${AGX_BRAND.tagline}</p>
+              <h1>${escapeHtml(AGX_BRAND.enterpriseName)}</h1>
+              <p class="company-legal">${escapeHtml(AGX_BRAND.legalEntity)} &bull; ${escapeHtml(AGX_BRAND.tagline)}</p>
               <p class="company-meta">
-                MSME Udyam: <strong>${AGX_BRAND.udyamRegNo}</strong> &bull; Shops &amp; Est. Reg: <strong>${AGX_BRAND.gumastaRegNo}</strong> &bull; <span style="white-space: nowrap;">PAN: <strong>${AGX_BRAND.pan}</strong></span><br />
-                ${AGX_BRAND.addressLine1}, ${AGX_BRAND.addressLine2} &bull; <span style="white-space: nowrap;">Mobile: <strong>+91&nbsp;86691&nbsp;97971</strong></span> &bull; ${AGX_BRAND.email}
+                GSTIN: <strong>${escapeHtml(AGX_BRAND.gstin)}</strong> &bull; MSME Udyam: <strong>${escapeHtml(AGX_BRAND.udyamRegNo)}</strong> &bull; Shops &amp; Est.: <strong>${escapeHtml(AGX_BRAND.gumastaRegNo)}</strong> &bull; <span style="white-space: nowrap;">PAN: <strong>${escapeHtml(AGX_BRAND.pan)}</strong></span><br />
+                ${escapeHtml(AGX_BRAND.addressLine1)}, ${escapeHtml(AGX_BRAND.addressLine2)} &bull; <span style="white-space: nowrap;">Mobile: <strong>${escapeHtml(AGX_BRAND.phone)}</strong></span> &bull; ${escapeHtml(AGX_BRAND.email)}
               </p>
             </div>
           </div>
           <div class="brand-right">
             <div class="doc-type-title">${isGst ? 'Tax Invoice' : 'Commercial Invoice'}</div>
-            <div class="doc-number">#${invoice.invoiceNumber}</div>
+            <div class="doc-number">#${safeInvoiceNumber}</div>
             <div>
               <span class="doc-status-badge">
                 <span class="status-dot ${statusDotClass}"></span>
-                ${invoice.status}
+                ${safeStatus}
               </span>
             </div>
-            ${invoice.quotationNumber ? `
+            ${safeQuoteNumber ? `
               <div style="font-size: 9px; color: #0071E3; font-weight: 600; margin-top: 4px;">
-                Linked Quote: #${invoice.quotationNumber}
+                Linked Quote: #${safeQuoteNumber}
               </div>
             ` : ''}
           </div>
@@ -973,15 +1176,15 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
             <div class="meta-list">
               <div class="meta-row">
                 <span class="meta-key">Attention Contact:</span>
-                <span class="meta-val">${invoice.contactPerson || clientName}</span>
+                <span class="meta-val">${safeContactPerson}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-key">Client Status / GST:</span>
-                <span class="meta-val">${effectiveClientGstin ? 'Registered (' + effectiveClientGstin + ')' : 'Commercial Client / Partner'}</span>
+                <span class="meta-val">${safeClientGstin ? 'Registered (' + safeClientGstin + ')' : 'Commercial Client / Partner'}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-key">Project Reference:</span>
-                <span class="meta-val">${invoice.projectName || 'AI Systems Engineering & Bespoke Automation'}</span>
+                <span class="meta-val">${safeProjectName}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-key">Place of Supply:</span>
@@ -989,7 +1192,7 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
               </div>
               <div class="meta-row">
                 <span class="meta-key">Official Dispatch:</span>
-                <span class="meta-val">${invoice.clientEmail || 'Direct Counterparty Ledger'}</span>
+                <span class="meta-val">${safeClientEmail}</span>
               </div>
             </div>
           </div>
@@ -997,11 +1200,11 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
           <div class="meta-column">
             <div class="meta-label">Commercial &amp; Billing Coordinates</div>
             <div class="meta-list">
-              <div class="meta-row"><span class="meta-key">Invoice Date:</span><span class="meta-val">${formatDisplayDate(invoice.issueDate)}</span></div>
-              <div class="meta-row"><span class="meta-key">Payment Due:</span><span class="meta-val">${formatDisplayDate(invoice.dueDate)}</span></div>
+              <div class="meta-row"><span class="meta-key">Invoice Date:</span><span class="meta-val">${escapeHtml(formatDisplayDate(invoice.issueDate))}</span></div>
+              <div class="meta-row"><span class="meta-key">Payment Due:</span><span class="meta-val">${escapeHtml(formatDisplayDate(invoice.dueDate))}</span></div>
               <div class="meta-row"><span class="meta-key">Payment Terms:</span><span class="meta-val">Net 15 Calendar Days</span></div>
               <div class="meta-row"><span class="meta-key">Tax Treatment:</span><span class="meta-val">${isGst ? (gstType === 'CGST_SGST' ? 'CGST (9%) + SGST (9%)' : 'IGST (18%)') : 'Zero-Rated / MSME Exemption'}</span></div>
-              <div class="meta-row"><span class="meta-key">Transaction Currency:</span><span class="meta-val">INR (₹)</span></div>
+              <div class="meta-row"><span class="meta-key">Transaction Currency:</span><span class="meta-val">${escapeHtml(curr.label)}</span></div>
             </div>
           </div>
         </div>
@@ -1015,8 +1218,8 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
                 <th style="width: 51%;">Deliverable Specification / Scope of Work</th>
                 <th style="width: 12%;" class="text-center">SAC Code</th>
                 <th style="width: 7%;" class="text-center">Qty</th>
-                <th style="width: 12.5%;" class="text-right">Rate (₹)</th>
-                <th style="width: 12.5%;" class="text-right">Amount (₹)</th>
+                <th style="width: 12.5%;" class="text-right">Rate (${escapeHtml(curr.symbol.trim())})</th>
+                <th style="width: 12.5%;" class="text-right">Amount (${escapeHtml(curr.symbol.trim())})</th>
               </tr>
             </thead>
             <tbody>
@@ -1024,12 +1227,12 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
                 <tr>
                   <td class="text-center item-index">${idx + 1}</td>
                   <td>
-                    <div class="item-title">${item.description}</div>
+                    <div class="item-title">${escapeHtml(item.description)}</div>
                   </td>
-                  <td class="text-center item-sac">${item.hsnSac || defaultHsn}</td>
-                  <td class="text-center item-qty">${item.quantity || 1}</td>
-                  <td class="text-right item-amount">₹${Number(item.unitPrice || 0).toLocaleString('en-IN')}</td>
-                  <td class="text-right item-amount">₹${Number(item.total || 0).toLocaleString('en-IN')}</td>
+                  <td class="text-center item-sac">${escapeHtml(item.hsnSac || defaultHsn)}</td>
+                  <td class="text-center item-qty">${Number(item.quantity || 1)}</td>
+                  <td class="text-right item-amount">${fmtMoney(item.unitPrice)}</td>
+                  <td class="text-right item-amount">${fmtMoney(item.total)}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1042,7 +1245,7 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
             <!-- Amount in Words -->
             <div class="words-box">
               <span class="words-box-label">Invoice Amount in Words:</span>
-              <div class="words-box-text">${amountWords}</div>
+              <div class="words-box-text">${formattedWords}</div>
             </div>
 
             <!-- Apple Wallet-Style Remittance Card -->
@@ -1054,9 +1257,9 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
                   <span class="slice-tag">slice</span>
                 </div>
                 <div>Bank: <strong>${AGX_BRAND.bank.bankName}</strong> (${AGX_BRAND.bank.branch})</div>
-                <div>A/C Name: <strong>${AGX_BRAND.bank.accountHolderName}</strong></div>
+                <div>A/C Name: <strong>${AGX_BRAND.bank.accountHolderName}</strong> &bull; ${AGX_BRAND.bank.accountType}</div>
                 <div>A/C No: <strong class="remittance-code">${AGX_BRAND.bank.accountNumber}</strong></div>
-                <div>IFSC: <strong class="remittance-code">${AGX_BRAND.bank.ifsc}</strong> &bull; Alt: <span class="remittance-code">${AGX_BRAND.bank.alternateIfsc}</span></div>
+                <div>IFSC: <strong class="remittance-code">${AGX_BRAND.bank.ifsc}</strong></div>
                 <div>UPI VPA: <strong class="remittance-code" style="color: #059669;">${AGX_BRAND.bank.upiId}</strong></div>
               </div>
             </div>
@@ -1067,13 +1270,13 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
             <div class="ledger-lines-group">
               <div class="ledger-line">
                 <span>Taxable Subtotal:</span>
-                <span>₹${Number(invoice.subtotal || invoice.total).toLocaleString('en-IN')}</span>
+                <span>${fmtMoney(invoice.subtotal || invoice.total)}</span>
               </div>
 
               ${Boolean(invoice.discountAmount && invoice.discountAmount > 0) ? `
                 <div class="ledger-line discount">
                   <span>Commercial Discount:</span>
-                  <span>- ₹${Number(invoice.discountAmount).toLocaleString('en-IN')}</span>
+                  <span>- ${fmtMoney(invoice.discountAmount)}</span>
                 </div>
               ` : ''}
 
@@ -1081,22 +1284,22 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
                 gstType === 'CGST_SGST' ? `
                   <div class="ledger-line">
                     <span>CGST (${taxRate / 2}%):</span>
-                    <span>₹${Number(cgstAmount).toLocaleString('en-IN')}</span>
+                    <span>${fmtMoney(cgstAmount)}</span>
                   </div>
                   <div class="ledger-line">
                     <span>SGST (${taxRate / 2}%):</span>
-                    <span>₹${Number(sgstAmount).toLocaleString('en-IN')}</span>
+                    <span>${fmtMoney(sgstAmount)}</span>
                   </div>
                 ` : `
                   <div class="ledger-line">
                     <span>IGST (${taxRate}%):</span>
-                    <span>₹${Number(igstAmount || invoice.tax || 0).toLocaleString('en-IN')}</span>
+                    <span>${fmtMoney(igstAmount || invoice.tax || 0)}</span>
                   </div>
                 `
               ) : `
                 <div class="ledger-line">
                   <span>Tax (MSME Exemption):</span>
-                  <span>₹0</span>
+                  <span>${fmtMoney(0)}</span>
                 </div>
               `}
             </div>
@@ -1105,20 +1308,20 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
               <div class="ledger-divider"></div>
               <div class="ledger-line grand">
                 <span>Grand Total:</span>
-                <span>₹${Number(invoice.total || 0).toLocaleString('en-IN')}</span>
+                <span>${fmtMoney(invoice.total || 0)}</span>
               </div>
 
               ${Boolean(invoice.paidAmount && invoice.paidAmount > 0) ? `
                 <div class="ledger-line" style="color: #059669; font-weight: 600; margin-top: 3px;">
                   <span>Amount Settled:</span>
-                  <span>- ₹${Number(invoice.paidAmount).toLocaleString('en-IN')}</span>
+                  <span>- ${fmtMoney(invoice.paidAmount)}</span>
                 </div>
               ` : ''}
 
               ${balanceDue > 0 ? `
                 <div class="ledger-badge ${invoice.status === 'Overdue' ? 'ledger-badge-overdue' : 'ledger-badge-due'}">
                   <span>Net Balance Due:</span>
-                  <span>₹${Number(balanceDue).toLocaleString('en-IN')}</span>
+                  <span>${fmtMoney(balanceDue)}</span>
                 </div>
               ` : `
                 <div class="ledger-badge ledger-badge-settled">
@@ -1134,18 +1337,15 @@ export function renderInvoiceHtml(invoice: Invoice, clientGstin?: string): strin
           </div>
         </div>
 
-        <!-- Statutory MSME Declaration -->
+        <!-- Statutory GST & MSME Declaration -->
         <div class="statutory-note">
-          <strong>MSME &amp; Statutory Declaration:</strong> Issued by <strong>${AGX_BRAND.enterpriseName}</strong>, registered as a Micro Enterprise under Government of India MSME (Udyam: <strong>${AGX_BRAND.udyamRegNo}</strong>) and Maharashtra Shops &amp; Establishments Act (Reg: <strong>${AGX_BRAND.gumastaRegNo}</strong>). Supply covered under SAC Code <strong>998313</strong> (AI Automation &amp; Systems Engineering). Reverse charge mechanism is <strong>Not Applicable</strong>.
+          <strong>${isGst ? 'GST &amp; MSME Statutory Declaration:' : 'MSME &amp; Statutory Declaration:'}</strong> Issued by <strong>${AGX_BRAND.enterpriseName}</strong> (GSTIN: <strong>${escapeHtml(AGX_BRAND.gstin)}</strong>), registered as a Micro Enterprise under Government of India MSME (Udyam: <strong>${AGX_BRAND.udyamRegNo}</strong>) and Maharashtra Shops &amp; Establishments Act (Reg: <strong>${AGX_BRAND.gumastaRegNo}</strong>). Supply covered under SAC Code <strong>${escapeHtml(defaultHsn)}</strong> (${escapeHtml(AGX_BRAND.sacDescription)}).${isGst ? '' : ' Reverse charge / zero-rated export terms apply where applicable.'}
         </div>
 
         <!-- Payment & Commercial Terms (Sibling Consistency) -->
         <div class="terms-card">
           <h4>Payment &amp; Commercial Terms:</h4>
-          <div style="white-space: pre-line;">${invoice.termsConditions || `1. Remittance Terms: Net payment is due within 15 calendar days from the date of invoice issuance.
-2. Mode of Settlement: Direct electronic transfer (IMPS / NEFT / RTGS) or instant UPI to Slice Small Finance Bank.
-3. Statutory Scheme: Issued under Government of India MSME Micro Enterprise Udyam framework; GST reverse charge is not applicable.
-4. Late Settlement: Overdue accounts may be subject to commercial interest in accordance with the MSMED Act, 2006.`}</div>
+          <div style="white-space: pre-line;">${safeTerms}</div>
         </div>
 
         <!-- Executive Dual Signature Horizon -->
@@ -1219,9 +1419,9 @@ export function renderQuotationHtml(quotation: Quotation): string {
   const defaultHsn = quotation.hsnSacCode || AGX_BRAND.defaultSacCode;
 
   // Tax calculations
-  const cgstAmount = isGst && gstType === 'CGST_SGST' ? Math.round((quotation.tax || 0) / 2) : (quotation.cgst || 0);
-  const sgstAmount = isGst && gstType === 'CGST_SGST' ? Math.round((quotation.tax || 0) / 2) : (quotation.sgst || 0);
-  const igstAmount = isGst && gstType === 'IGST' ? (quotation.tax || 0) : (quotation.igst || 0);
+  const cgstAmount = isGst ? (gstType === 'CGST_SGST' ? Math.round((quotation.tax || 0) / 2) : (quotation.cgst || 0)) : 0;
+  const sgstAmount = isGst ? (gstType === 'CGST_SGST' ? Math.round((quotation.tax || 0) / 2) : (quotation.sgst || 0)) : 0;
+  const igstAmount = isGst ? (gstType === 'IGST' ? (quotation.tax || 0) : (quotation.igst || 0)) : 0;
 
   const amountWords = numberToIndianWords(quotation.total || 0);
 
@@ -1243,15 +1443,28 @@ export function renderQuotationHtml(quotation: Quotation): string {
     ? 'status-dot-draft'
     : 'status-dot-sent';
 
-  const clientName = quotation.companyName || quotation.clientName || 'Counterparty';
+  const curr = getCurrencyMeta(quotation.currency);
+  const fmtMoney = (n: unknown) => `${curr.symbol}${Number(n || 0).toLocaleString(curr.locale)}`;
+  const clientName = escapeHtml(quotation.companyName || quotation.clientName || 'Counterparty');
+  const safeQuoteNumber = escapeHtml(quotation.quotationNumber);
+  const safeStatus = escapeHtml(quotation.status);
+  const safeLeadName = escapeHtml(quotation.leadName || quotation.companyName || quotation.clientName || 'Counterparty');
+  const safeClientGstin = escapeHtml(quotation.clientGstin);
+  const safeProjectName = escapeHtml(quotation.projectName || 'AI Systems Engineering & Bespoke Automation');
+  const safeClientEmail = escapeHtml(quotation.clientEmail || 'Direct Counterparty Ledger');
+  const formattedWords = curr.code === 'INR' ? escapeHtml(amountWords) : `${curr.code} ${Number(quotation.total || 0).toLocaleString(curr.locale)}`;
+  const safeTerms = escapeHtml(quotation.termsConditions || `1. Pricing & Scope: Valid for 14 calendar days from the date of issuance.
+2. Payment Schedule: 50% milestone advance upon kickoff, 50% upon final acceptance & handover.
+3. Turnaround Timeline: Work commences within 2 business days following access provisioning.
+4. Tax Invoicing: Upon formal quote acceptance, a statutory Tax Invoice will be generated under SAC 998313.`);
 
   return `
     <!DOCTYPE html>
     <html lang="en">
     <head>
       <meta charset="utf-8" />
-      <title>Commercial Quotation - ${quotation.quotationNumber} - AGX</title>
-      <base href="${typeof window !== 'undefined' ? window.location.origin : ''}/" />
+      <title>Commercial Quotation - ${safeQuoteNumber} - AGX</title>
+      <base href="${typeof window !== 'undefined' ? escapeHtml(window.location.origin) : ''}/" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <style>${DOCUMENT_CSS}</style>
     </head>
@@ -1265,18 +1478,18 @@ export function renderQuotationHtml(quotation: Quotation): string {
               <h1>${AGX_BRAND.enterpriseName}</h1>
               <p class="company-legal">${AGX_BRAND.legalEntity} &bull; ${AGX_BRAND.tagline}</p>
               <p class="company-meta">
-                MSME Udyam: <strong>${AGX_BRAND.udyamRegNo}</strong> &bull; Shops &amp; Est. Reg: <strong>${AGX_BRAND.gumastaRegNo}</strong> &bull; <span style="white-space: nowrap;">PAN: <strong>${AGX_BRAND.pan}</strong></span><br />
-                ${AGX_BRAND.addressLine1}, ${AGX_BRAND.addressLine2} &bull; <span style="white-space: nowrap;">Mobile: <strong>+91&nbsp;86691&nbsp;97971</strong></span> &bull; ${AGX_BRAND.email}
+                GSTIN: <strong>${escapeHtml(AGX_BRAND.gstin)}</strong> &bull; MSME Udyam: <strong>${escapeHtml(AGX_BRAND.udyamRegNo)}</strong> &bull; Shops &amp; Est.: <strong>${escapeHtml(AGX_BRAND.gumastaRegNo)}</strong> &bull; <span style="white-space: nowrap;">PAN: <strong>${escapeHtml(AGX_BRAND.pan)}</strong></span><br />
+                ${escapeHtml(AGX_BRAND.addressLine1)}, ${escapeHtml(AGX_BRAND.addressLine2)} &bull; <span style="white-space: nowrap;">Mobile: <strong>${escapeHtml(AGX_BRAND.phone)}</strong></span> &bull; ${escapeHtml(AGX_BRAND.email)}
               </p>
             </div>
           </div>
           <div class="brand-right">
             <div class="doc-type-title">Commercial Quotation</div>
-            <div class="doc-number">#${quotation.quotationNumber}</div>
+            <div class="doc-number">#${safeQuoteNumber}</div>
             <div>
               <span class="doc-status-badge">
                 <span class="status-dot ${statusDotClass}"></span>
-                ${quotation.status}
+                ${safeStatus}
               </span>
             </div>
           </div>
@@ -1290,15 +1503,15 @@ export function renderQuotationHtml(quotation: Quotation): string {
             <div class="meta-list">
               <div class="meta-row">
                 <span class="meta-key">Attention Contact:</span>
-                <span class="meta-val">${quotation.leadName || clientName}</span>
+                <span class="meta-val">${safeLeadName}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-key">Client Status / GST:</span>
-                <span class="meta-val">${quotation.clientGstin ? 'Registered (' + quotation.clientGstin + ')' : 'Commercial Partner (Non-GST / Exempt)'}</span>
+                <span class="meta-val">${safeClientGstin ? 'Registered (' + safeClientGstin + ')' : 'Commercial Partner (Non-GST / Exempt)'}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-key">Target Engagement:</span>
-                <span class="meta-val">${quotation.projectName || 'AI Systems Engineering & Bespoke Automation'}</span>
+                <span class="meta-val">${safeProjectName}</span>
               </div>
               <div class="meta-row">
                 <span class="meta-key">Place of Supply:</span>
@@ -1306,7 +1519,7 @@ export function renderQuotationHtml(quotation: Quotation): string {
               </div>
               <div class="meta-row">
                 <span class="meta-key">Official Dispatch:</span>
-                <span class="meta-val">${quotation.clientEmail || 'Direct Counterparty Ledger'}</span>
+                <span class="meta-val">${safeClientEmail}</span>
               </div>
             </div>
           </div>
@@ -1314,11 +1527,11 @@ export function renderQuotationHtml(quotation: Quotation): string {
           <div class="meta-column">
             <div class="meta-label">Quotation &amp; Commercial Parameters</div>
             <div class="meta-list">
-              <div class="meta-row"><span class="meta-key">Date of Issuance:</span><span class="meta-val">${formatDisplayDate(quotation.issueDate)}</span></div>
-              <div class="meta-row"><span class="meta-key">Proposal Valid Until:</span><span class="meta-val" style="color: #0071E3; font-weight: 700;">${formatDisplayDate(quotation.validUntil)}</span></div>
+              <div class="meta-row"><span class="meta-key">Date of Issuance:</span><span class="meta-val">${escapeHtml(formatDisplayDate(quotation.issueDate))}</span></div>
+              <div class="meta-row"><span class="meta-key">Proposal Valid Until:</span><span class="meta-val" style="color: #0071E3; font-weight: 700;">${escapeHtml(formatDisplayDate(quotation.validUntil))}</span></div>
               <div class="meta-row"><span class="meta-key">Tax Regime:</span><span class="meta-val">${isGst ? (gstType === 'CGST_SGST' ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST 18%)') : 'Zero-Rated / MSME Exemption'}</span></div>
-              <div class="meta-row"><span class="meta-key">Primary SAC Code:</span><span class="meta-val">${defaultHsn}</span></div>
-              <div class="meta-row"><span class="meta-key">Transaction Currency:</span><span class="meta-val">INR (₹)</span></div>
+              <div class="meta-row"><span class="meta-key">Primary SAC Code:</span><span class="meta-val">${escapeHtml(defaultHsn)}</span></div>
+              <div class="meta-row"><span class="meta-key">Transaction Currency:</span><span class="meta-val">${escapeHtml(curr.label)}</span></div>
             </div>
           </div>
         </div>
@@ -1332,8 +1545,8 @@ export function renderQuotationHtml(quotation: Quotation): string {
                 <th style="width: 51%;">Deliverable Specification / Scope of Work</th>
                 <th style="width: 12%;" class="text-center">SAC Code</th>
                 <th style="width: 7%;" class="text-center">Qty</th>
-                <th style="width: 12.5%;" class="text-right">Rate (₹)</th>
-                <th style="width: 12.5%;" class="text-right">Amount (₹)</th>
+                <th style="width: 12.5%;" class="text-right">Rate (${escapeHtml(curr.symbol.trim())})</th>
+                <th style="width: 12.5%;" class="text-right">Amount (${escapeHtml(curr.symbol.trim())})</th>
               </tr>
             </thead>
             <tbody>
@@ -1341,12 +1554,12 @@ export function renderQuotationHtml(quotation: Quotation): string {
                 <tr>
                   <td class="text-center item-index">${idx + 1}</td>
                   <td>
-                    <div class="item-title">${item.description}</div>
+                    <div class="item-title">${escapeHtml(item.description)}</div>
                   </td>
-                  <td class="text-center item-sac">${item.hsnSac || defaultHsn}</td>
-                  <td class="text-center item-qty">${item.quantity || 1}</td>
-                  <td class="text-right item-amount">₹${Number(item.unitPrice || 0).toLocaleString('en-IN')}</td>
-                  <td class="text-right item-amount">₹${Number(item.total || 0).toLocaleString('en-IN')}</td>
+                  <td class="text-center item-sac">${escapeHtml(item.hsnSac || defaultHsn)}</td>
+                  <td class="text-center item-qty">${Number(item.quantity || 1)}</td>
+                  <td class="text-right item-amount">${fmtMoney(item.unitPrice)}</td>
+                  <td class="text-right item-amount">${fmtMoney(item.total)}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1359,7 +1572,7 @@ export function renderQuotationHtml(quotation: Quotation): string {
             <!-- Amount in Words -->
             <div class="words-box">
               <span class="words-box-label">Total Commercial Value in Words:</span>
-              <div class="words-box-text">${amountWords}</div>
+              <div class="words-box-text">${formattedWords}</div>
             </div>
 
             <!-- Engagement Next Steps Note -->
@@ -1381,13 +1594,13 @@ export function renderQuotationHtml(quotation: Quotation): string {
             <div class="ledger-lines-group">
               <div class="ledger-line">
                 <span>Scope Subtotal:</span>
-                <span>₹${Number(quotation.subtotal || quotation.total).toLocaleString('en-IN')}</span>
+                <span>${fmtMoney(quotation.subtotal || quotation.total)}</span>
               </div>
 
               ${Boolean(quotation.discountAmount && quotation.discountAmount > 0) ? `
                 <div class="ledger-line discount">
                   <span>Commercial Discount:</span>
-                  <span>- ₹${Number(quotation.discountAmount).toLocaleString('en-IN')}</span>
+                  <span>- ${fmtMoney(quotation.discountAmount)}</span>
                 </div>
               ` : ''}
 
@@ -1395,22 +1608,22 @@ export function renderQuotationHtml(quotation: Quotation): string {
                 gstType === 'CGST_SGST' ? `
                   <div class="ledger-line">
                     <span>CGST (${taxRate / 2}%):</span>
-                    <span>₹${Number(cgstAmount).toLocaleString('en-IN')}</span>
+                    <span>${fmtMoney(cgstAmount)}</span>
                   </div>
                   <div class="ledger-line">
                     <span>SGST (${taxRate / 2}%):</span>
-                    <span>₹${Number(sgstAmount).toLocaleString('en-IN')}</span>
+                    <span>${fmtMoney(sgstAmount)}</span>
                   </div>
                 ` : `
                   <div class="ledger-line">
                     <span>Estimated IGST (${taxRate}%):</span>
-                    <span>₹${Number(igstAmount || quotation.tax || 0).toLocaleString('en-IN')}</span>
+                    <span>${fmtMoney(igstAmount || quotation.tax || 0)}</span>
                   </div>
                 `
               ) : `
                 <div class="ledger-line">
                   <span>Tax (MSME Exemption):</span>
-                  <span>₹0</span>
+                  <span>${fmtMoney(0)}</span>
                 </div>
               `}
             </div>
@@ -1419,7 +1632,7 @@ export function renderQuotationHtml(quotation: Quotation): string {
               <div class="ledger-divider"></div>
               <div class="ledger-line grand">
                 <span>Estimated Grand Total:</span>
-                <span>₹${Number(quotation.total || 0).toLocaleString('en-IN')}</span>
+                <span>${fmtMoney(quotation.total || 0)}</span>
               </div>
 
               <div class="ledger-badge ledger-badge-due" style="margin-top: 6px;">
@@ -1428,24 +1641,21 @@ export function renderQuotationHtml(quotation: Quotation): string {
               </div>
 
               <div class="ledger-method-note">
-                Milestone Advances via Slice Bank IMPS/NEFT or Instant UPI
+                Milestone Advances via ${escapeHtml(AGX_BRAND.bank.bankName)} IMPS/NEFT or Instant UPI
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Statutory MSME Declaration -->
+        <!-- Statutory GST & MSME Declaration -->
         <div class="statutory-note">
-          <strong>MSME &amp; Statutory Declaration:</strong> Issued by <strong>${AGX_BRAND.enterpriseName}</strong>, registered as a Micro Enterprise under Government of India MSME (Udyam: <strong>${AGX_BRAND.udyamRegNo}</strong>) and Maharashtra Shops &amp; Establishments Act (Reg: <strong>${AGX_BRAND.gumastaRegNo}</strong>). Supply covered under SAC Code <strong>998313</strong> (AI Automation &amp; Systems Engineering). Reverse charge mechanism is <strong>Not Applicable</strong>.
+          <strong>${isGst ? 'GST &amp; MSME Statutory Declaration:' : 'MSME &amp; Statutory Declaration:'}</strong> Issued by <strong>${AGX_BRAND.enterpriseName}</strong> (GSTIN: <strong>${escapeHtml(AGX_BRAND.gstin)}</strong>), registered as a Micro Enterprise under Government of India MSME (Udyam: <strong>${AGX_BRAND.udyamRegNo}</strong>) and Maharashtra Shops &amp; Establishments Act (Reg: <strong>${AGX_BRAND.gumastaRegNo}</strong>). Supply covered under SAC Code <strong>${escapeHtml(defaultHsn)}</strong> (${escapeHtml(AGX_BRAND.sacDescription)}).${isGst ? '' : ' Reverse charge / zero-rated export terms apply where applicable.'}
         </div>
 
         <!-- Commercial Terms of Engagement -->
         <div class="terms-card">
           <h4>Commercial Terms &amp; Conditions:</h4>
-          <div style="white-space: pre-line;">${quotation.termsConditions || `1. Pricing & Scope: Valid for 14 calendar days from the date of issuance.
-2. Payment Schedule: 50% milestone advance upon kickoff, 50% upon final acceptance & handover.
-3. Turnaround Timeline: Work commences within 2 business days following access provisioning.
-4. Tax Invoicing: Upon formal quote acceptance, a statutory Tax Invoice will be generated under SAC 998313.`}</div>
+          <div style="white-space: pre-line;">${safeTerms}</div>
         </div>
 
         <!-- Executive Dual Signature Horizon -->
@@ -1519,17 +1729,28 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
   const netAmount = payout.netDisbursed !== undefined ? payout.netDisbursed : Math.max(0, grossAmount - tdsAmount);
   const amountWords = numberToIndianWords(netAmount);
 
-  const voucherNum = payout.voucherNumber || ('VOUCHER-AGX-' + (payout.id ? payout.id.slice(0, 8).toUpperCase() : Date.now().toString().slice(-6)));
-  const utrRef = payout.transactionRef || payout.utrNumber || 'CONFIRMED-BANK-REMITTANCE';
-  const payoutDateFormatted = formatDisplayDate(payout.payoutDate || payout.createdAt);
-  const panTaxId = payout.panTaxId || partner.payoutDetails?.panTaxId || 'Unregistered / On File';
+  const voucherNum = escapeHtml(payout.voucherNumber || ('VOUCHER-AGX-' + (payout.id ? payout.id.slice(0, 8).toUpperCase() : Date.now().toString().slice(-6))));
+  const utrRef = escapeHtml(payout.transactionRef || payout.utrNumber || 'CONFIRMED-BANK-REMITTANCE');
+  const payoutDateFormatted = escapeHtml(formatDisplayDate(payout.payoutDate || payout.createdAt));
+  const panTaxId = escapeHtml(payout.panTaxId || partner.payoutDetails?.panTaxId || 'Unregistered / On File');
+  const safePartnerName = escapeHtml(partner.name);
+  const safePartnerCompany = escapeHtml(partner.company || 'Individual Partner / Consultant');
+  const safeReferralCode = escapeHtml(partner.referralCode);
+  const safePartnerEmail = escapeHtml(partner.email);
+  const safePartnerPhone = escapeHtml(partner.phone || 'N/A');
+  const safePaymentMethod = escapeHtml(payout.paymentMethod);
+  const safeUpiId = escapeHtml(partner.payoutDetails?.upiId);
+  const safeBankAc = escapeHtml(partner.payoutDetails?.accountNumber);
+  const safeIfsc = escapeHtml(partner.payoutDetails?.ifsc);
+  const safeNotes = escapeHtml(payout.notes);
 
   return `
     <!DOCTYPE html>
     <html lang="en">
     <head>
       <meta charset="UTF-8">
-      <title>${voucherNum} &bull; Partner Commission Voucher &bull; ${AGX_BRAND.companyName}</title>
+      <title>${voucherNum} &bull; Partner Commission Voucher &bull; ${escapeHtml(AGX_BRAND.companyName)}</title>
+      <base href="${typeof window !== 'undefined' ? escapeHtml(window.location.origin) : ''}/" />
       <style>
         ${DOCUMENT_CSS}
       </style>
@@ -1541,12 +1762,12 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
           <div class="brand-left">
             ${getAgxLogoSvg(48)}
             <div class="brand-details">
-              <h1>${AGX_BRAND.companyName}</h1>
-              <div class="company-legal">${AGX_BRAND.legalEntity} &bull; ${AGX_BRAND.tagline}</div>
+              <h1>${escapeHtml(AGX_BRAND.companyName)}</h1>
+              <div class="company-legal">${escapeHtml(AGX_BRAND.legalEntity)} &bull; ${escapeHtml(AGX_BRAND.tagline)}</div>
               <div class="company-meta">
-                MSME Reg: <strong>${AGX_BRAND.udyamRegNo}</strong> &bull; Shop Lic: <strong>${AGX_BRAND.gumastaRegNo}</strong><br>
-                PAN: <strong>${AGX_BRAND.pan}</strong> &bull; ${AGX_BRAND.addressLine1}, ${AGX_BRAND.addressLine2}<br>
-                Email: <strong>${AGX_BRAND.billingEmail}</strong> &bull; Web: <strong>${AGX_BRAND.website}</strong>
+                GSTIN: <strong>${escapeHtml(AGX_BRAND.gstin)}</strong> &bull; MSME Reg: <strong>${escapeHtml(AGX_BRAND.udyamRegNo)}</strong> &bull; Shop Lic: <strong>${escapeHtml(AGX_BRAND.gumastaRegNo)}</strong><br>
+                PAN: <strong>${escapeHtml(AGX_BRAND.pan)}</strong> &bull; ${escapeHtml(AGX_BRAND.addressLine1)}, ${escapeHtml(AGX_BRAND.addressLine2)}<br>
+                Email: <strong>${escapeHtml(AGX_BRAND.billingEmail)}</strong> &bull; Web: <strong>${escapeHtml(AGX_BRAND.website)}</strong>
               </div>
             </div>
           </div>
@@ -1554,7 +1775,7 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
             <span class="doc-type-pill">COMMISSION PAYOUT VOUCHER</span>
             <div class="doc-id">${voucherNum}</div>
             <div class="doc-date-line">Date: <strong>${payoutDateFormatted}</strong></div>
-            <div class="doc-date-line">Status: <span class="status-dot status-dot-paid" style="display:inline-block; margin-right:4px;"></span><strong>DISBURSED / COMPLETED</strong></div>
+            <div class="doc-date-line">Status: <span class="status-dot ${payout.status === 'Pending' ? 'status-dot-sent' : payout.status === 'Failed' ? 'status-dot-declined' : 'status-dot-paid'}" style="display:inline-block; margin-right:4px;"></span><strong>${payout.status === 'Pending' ? 'PENDING DISBURSEMENT' : payout.status === 'Failed' ? 'FAILED / REVERSED' : 'DISBURSED / COMPLETED'}</strong></div>
           </div>
         </header>
 
@@ -1562,27 +1783,27 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
         <div class="parties-grid">
           <div class="party-card party-seller">
             <div class="party-label">Disbursing Principal</div>
-            <div class="party-name">${AGX_BRAND.enterpriseName}</div>
+            <div class="party-name">${escapeHtml(AGX_BRAND.enterpriseName)}</div>
             <div class="party-lines">
-              <div>Proprietor: <strong>${AGX_BRAND.proprietor}</strong></div>
-              <div>MSME Category: <strong>${AGX_BRAND.msmeCategory}</strong></div>
-              <div>Bank: <strong>${AGX_BRAND.bank.bankName}</strong></div>
-              <div>A/C: <strong>${AGX_BRAND.bank.accountNumber}</strong> (${AGX_BRAND.bank.accountType})</div>
-              <div>IFSC: <strong>${AGX_BRAND.bank.ifsc}</strong></div>
+              <div>Proprietor: <strong>${escapeHtml(AGX_BRAND.proprietor)}</strong></div>
+              <div>MSME Category: <strong>${escapeHtml(AGX_BRAND.msmeCategory)}</strong></div>
+              <div>Bank: <strong>${escapeHtml(AGX_BRAND.bank.bankName)}</strong></div>
+              <div>A/C: <strong>${escapeHtml(AGX_BRAND.bank.accountNumber)}</strong> (${escapeHtml(AGX_BRAND.bank.accountType)})</div>
+              <div>IFSC: <strong>${escapeHtml(AGX_BRAND.bank.ifsc)}</strong></div>
             </div>
           </div>
 
           <div class="party-card party-client">
             <div class="party-label">Beneficiary Partner / Affiliate</div>
-            <div class="party-name">${partner.name}</div>
+            <div class="party-name">${safePartnerName}</div>
             <div class="party-lines">
-              <div>Entity: <strong>${partner.company || 'Individual Partner / Consultant'}</strong></div>
-              <div>Referral ID: <strong style="font-family:'JetBrains Mono',monospace;">${partner.referralCode}</strong></div>
-              <div>Email: <strong>${partner.email}</strong> &bull; Phone: <strong>${partner.phone || 'N/A'}</strong></div>
+              <div>Entity: <strong>${safePartnerCompany}</strong></div>
+              <div>Referral ID: <strong style="font-family:'JetBrains Mono',monospace;">${safeReferralCode}</strong></div>
+              <div>Email: <strong>${safePartnerEmail}</strong> &bull; Phone: <strong>${safePartnerPhone}</strong></div>
               <div>PAN / Tax ID: <strong style="font-family:'JetBrains Mono',monospace;">${panTaxId}</strong></div>
-              <div>Disbursement Method: <strong>${payout.paymentMethod}</strong></div>
-              ${partner.payoutDetails?.upiId ? `<div>UPI ID: <strong style="font-family:'JetBrains Mono',monospace;">${partner.payoutDetails.upiId}</strong></div>` : ''}
-              ${partner.payoutDetails?.accountNumber ? `<div>Bank A/C: <strong style="font-family:'JetBrains Mono',monospace;">${partner.payoutDetails.accountNumber}</strong> &bull; IFSC: <strong>${partner.payoutDetails.ifsc || ''}</strong></div>` : ''}
+              <div>Disbursement Method: <strong>${safePaymentMethod}</strong></div>
+              ${safeUpiId ? `<div>UPI ID: <strong style="font-family:'JetBrains Mono',monospace;">${safeUpiId}</strong></div>` : ''}
+              ${safeBankAc ? `<div>Bank A/C: <strong style="font-family:'JetBrains Mono',monospace;">${safeBankAc}</strong> &bull; IFSC: <strong>${safeIfsc}</strong></div>` : ''}
               <div>Transaction UTR / Ref: <strong style="font-family:'JetBrains Mono',monospace; color:#2563EB;">${utrRef}</strong></div>
             </div>
           </div>
@@ -1602,14 +1823,14 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
             <tr>
               <td class="text-center font-mono">01</td>
               <td>
-                <div class="item-desc-title">Affiliate & Partner Referral Commission Remittance</div>
+                <div class="item-desc-title">Affiliate &amp; Partner Referral Commission Remittance</div>
                 <div class="item-desc-sub">
                   Commercial referral fee earned on closed deals under AGX Partner Program.<br>
-                  ${payout.notes ? '<em>Note: ' + payout.notes + '</em>' : ''}
+                  ${safeNotes ? '<em>Note: ' + safeNotes + '</em>' : ''}
                 </div>
               </td>
               <td class="text-center font-mono text-muted">Sec 194H (Commission/Brokerage)</td>
-              <td class="text-right font-mono font-bold">₹${grossAmount.toLocaleString()}</td>
+              <td class="text-right font-mono font-bold">₹${grossAmount.toLocaleString('en-IN')}</td>
             </tr>
           </tbody>
         </table>
@@ -1618,9 +1839,9 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
         <div class="bottom-financial-band">
           <div class="words-container">
             <div class="words-label">Net Disbursed Amount in Words</div>
-            <div class="words-text">${amountWords}</div>
+            <div class="words-text">${escapeHtml(amountWords)}</div>
             <div class="legal-disclaimer" style="margin-top: 14px;">
-              &bull; This document certifies that commission payment of <strong>₹${netAmount.toLocaleString()}</strong> has been remitted to the partner bank/UPI account.<br>
+              &bull; This document certifies that commission payment of <strong>₹${netAmount.toLocaleString('en-IN')}</strong> has been remitted to the partner bank/UPI account.<br>
               &bull; Tax Deducted at Source (TDS), where applicable, is deposited to the credit of the Central Government of India under PAN ${panTaxId}.<br>
               &bull; Beneficiary is responsible for filing appropriate statutory returns in their respective assessment jurisdiction.
             </div>
@@ -1630,16 +1851,16 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
             <div class="ledger-lines-group">
               <div class="ledger-line">
                 <span>Gross Commission Earned</span>
-                <span>₹${grossAmount.toLocaleString()}</span>
+                <span>₹${grossAmount.toLocaleString('en-IN')}</span>
               </div>
               <div class="ledger-line" style="color: #DC2626;">
                 <span>Less: TDS u/s 194H (${(tdsRate * 100).toFixed(0)}%)</span>
-                <span>- ₹${tdsAmount.toLocaleString()}</span>
+                <span>- ₹${tdsAmount.toLocaleString('en-IN')}</span>
               </div>
               <div class="ledger-divider"></div>
               <div class="ledger-line grand">
                 <span>Net Amount Disbursed</span>
-                <span style="font-size: 16px; color: #16A34A; font-weight: 700;">₹${netAmount.toLocaleString()}</span>
+                <span style="font-size: 16px; color: #16A34A; font-weight: 700;">₹${netAmount.toLocaleString('en-IN')}</span>
               </div>
             </div>
           </div>
@@ -1649,15 +1870,15 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
         <div class="signatures-grid">
           <div class="signature-block">
             <div class="sig-header">
-              <span>For ${AGX_BRAND.enterpriseName} (Principal)</span>
+              <span>For ${escapeHtml(AGX_BRAND.enterpriseName)} (Principal)</span>
               <span class="msme-verified-badge">&check; MSME VERIFIED</span>
             </div>
             <div class="sig-image-container">
-              <img src="${AGX_BRAND.signaturePath}" alt="Signature of ${AGX_BRAND.proprietor}" />
+              <img src="${AGX_BRAND.signaturePath}" alt="Signature of ${escapeHtml(AGX_BRAND.proprietor)}" />
             </div>
             <div class="sig-divider">
-              <div class="sig-name">${AGX_BRAND.proprietor}</div>
-              <div class="sig-title">${AGX_BRAND.designation} &bull; ${AGX_BRAND.enterpriseName}</div>
+              <div class="sig-name">${escapeHtml(AGX_BRAND.proprietor)}</div>
+              <div class="sig-title">${escapeHtml(AGX_BRAND.designation)} &bull; ${escapeHtml(AGX_BRAND.enterpriseName)}</div>
               <div class="sig-validation">&check; Authorised Signatory &amp; Finance Controller</div>
             </div>
           </div>
@@ -1665,7 +1886,7 @@ export function renderPartnerPayoutVoucherHtml(payout: PartnerPayout, partner: P
           <div class="signature-block">
             <div class="sig-header">
               <span>Partner Acknowledgment</span>
-              <span class="sig-party-tag">${partner.name}</span>
+              <span class="sig-party-tag">${safePartnerName}</span>
             </div>
             <div class="counterparty-body">
               <div class="counterparty-lines">

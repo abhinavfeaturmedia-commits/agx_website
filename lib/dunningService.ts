@@ -1,7 +1,8 @@
 // AGX Automated Invoice Dunning & Payment Follow-up Scheduler Service
-// Categorizes unpaid receivables and generates ready-to-dispatch WhatsApp & Email reminders.
+// Categorizes unpaid receivables and generates ready-to-dispatch WhatsApp & shareable reminders.
 import { Invoice } from '../types/crm';
-import { AGX_BRAND } from './pdfTemplates';
+import { diffCalendarDays, getCurrencySymbol, isCollectibleInvoice } from './crmHelpers';
+import { getActiveBrandConfig } from './pdfTemplates';
 
 export type DunningStage = 
   | 'UPCOMING_3_DAYS' 
@@ -31,24 +32,15 @@ export interface DunningItem {
  * 0 = due today
  */
 export function getInvoiceDaysDiff(dueDateStr: string): number {
-  if (!dueDateStr) return 0;
-  try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const due = new Date(dueDateStr);
-    due.setHours(0, 0, 0, 0);
-    const diffTime = due.getTime() - today.getTime();
-    return Math.round(diffTime / (1000 * 60 * 60 * 24));
-  } catch {
-    return 0;
-  }
+  const diff = diffCalendarDays(dueDateStr);
+  return diff === null ? 0 : diff;
 }
 
 /**
  * Categorizes an invoice into its appropriate dunning timeline stage
  */
 export function getDunningStage(invoice: Invoice): DunningStage {
-  if (invoice.status === 'Paid') return 'HEALTHY';
+  if (invoice.status === 'Paid' || !isCollectibleInvoice(invoice)) return 'HEALTHY';
   const daysDiff = getInvoiceDaysDiff(invoice.dueDate);
 
   if (daysDiff < -7) return 'CRITICAL_OVERDUE_7_DAYS';
@@ -62,12 +54,13 @@ export function getDunningStage(invoice: Invoice): DunningStage {
  * Generates tailored communication templates and links for an unpaid invoice
  */
 export function analyzeInvoiceDunning(invoice: Invoice, clientPhone?: string, clientEmail?: string): DunningItem {
+  const brand = getActiveBrandConfig();
   const stage = getDunningStage(invoice);
   const daysDiff = getInvoiceDaysDiff(invoice.dueDate);
   const balanceDue = Math.max(0, invoice.total - (invoice.paidAmount || 0));
   const clientName = invoice.recipientName || invoice.contactPerson || invoice.clientName || 'Partner';
   const companyName = invoice.clientName;
-  const currencySymbol = invoice.currency === 'USD' ? '$' : '₹';
+  const currencySymbol = getCurrencySymbol(invoice.currency || 'INR');
 
   let stageLabel = 'Healthy';
   let badgeColor = 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20';
@@ -84,39 +77,39 @@ export function analyzeInvoiceDunning(invoice: Invoice, clientPhone?: string, cl
     badgeColor = 'bg-amber-500/10 text-amber-400 border-amber-500/20';
     recommendedAction = 'Send Friendly Pre-Due Notice';
 
-    whatsappMessage = `Hi ${clientName}, greetings from ${AGX_BRAND.companyName}!\n\nJust a quick, gentle reminder that Invoice #${invoice.invoiceNumber} for ${companyName} (${currencySymbol}${balanceDue.toLocaleString()}) is scheduled for clearance on ${invoice.dueDate}.\n\nPlease let us know if your accounts team requires any additional verification.\n\nBest regards,\n${AGX_BRAND.enterpriseName}`;
+    whatsappMessage = `Hi ${clientName}, greetings from ${brand.companyName}!\n\nJust a quick, gentle reminder that Invoice #${invoice.invoiceNumber} for ${companyName} (${currencySymbol}${balanceDue.toLocaleString()}) is scheduled for clearance on ${invoice.dueDate}.\n\nPlease let us know if your accounts team requires any additional verification.\n\nBest regards,\n${brand.enterpriseName}`;
 
-    emailSubject = `Reminder: Invoice #${invoice.invoiceNumber} Due Soon (${currencySymbol}${balanceDue.toLocaleString()}) - ${AGX_BRAND.companyName}`;
-    emailBody = `Dear ${clientName},\n\nWe hope you are having a productive week.\n\nThis is a friendly reminder that Invoice #${invoice.invoiceNumber} for ${companyName} is due on ${invoice.dueDate}.\n\nInvoice Summary:\n- Invoice Number: ${invoice.invoiceNumber}\n- Balance Due: ${currencySymbol}${balanceDue.toLocaleString()}\n- Due Date: ${invoice.dueDate}\n\nPlease let us know if you need any assistance or remittance details.\n\nWarm regards,\nFinance & Accounts\n${AGX_BRAND.legalEntity}\n${AGX_BRAND.website}`;
+    emailSubject = `Reminder: Invoice #${invoice.invoiceNumber} Due Soon (${currencySymbol}${balanceDue.toLocaleString()}) - ${brand.companyName}`;
+    emailBody = `Dear ${clientName},\n\nWe hope you are having a productive week.\n\nThis is a friendly reminder that Invoice #${invoice.invoiceNumber} for ${companyName} is due on ${invoice.dueDate}.\n\nInvoice Summary:\n- Invoice Number: ${invoice.invoiceNumber}\n- Balance Due: ${currencySymbol}${balanceDue.toLocaleString()}\n- Due Date: ${invoice.dueDate}\n\nPlease let us know if you need any assistance or remittance details.\n\nWarm regards,\nFinance & Accounts\n${brand.legalEntity}\n${brand.website}`;
   } else if (stage === 'DUE_TODAY') {
     stageLabel = 'Due Today';
     badgeColor = 'bg-orange-500/10 text-orange-400 border-orange-500/20';
     recommendedAction = 'Send Due Today Payment Notice';
 
-    whatsappMessage = `Hello ${clientName}, hope all is well!\n\nThis is a notification that Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}) for ${companyName} matures today (${invoice.dueDate}).\n\nKindly share the transaction UTR reference once the payment is initiated so we can issue your official receipt.\n\nThank you,\n${AGX_BRAND.companyName}`;
+    whatsappMessage = `Hello ${clientName}, hope all is well!\n\nThis is a notification that Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}) for ${companyName} matures today (${invoice.dueDate}).\n\nKindly share the transaction UTR reference once the payment is initiated so we can issue your official receipt.\n\nThank you,\n${brand.companyName}`;
 
     emailSubject = `Notice: Invoice #${invoice.invoiceNumber} is Due Today (${currencySymbol}${balanceDue.toLocaleString()}) - ${companyName}`;
-    emailBody = `Dear ${clientName},\n\nThis is a prompt notice that Invoice #${invoice.invoiceNumber} is due today, ${invoice.dueDate}.\n\nPayment Details:\n- Amount: ${currencySymbol}${balanceDue.toLocaleString()}\n- Bank: ${AGX_BRAND.bank.bankName}\n- Account No: ${AGX_BRAND.bank.accountNumber}\n- IFSC: ${AGX_BRAND.bank.ifsc}\n- UPI ID: ${AGX_BRAND.bank.upiId}\n\nKindly confirm once the wire or UPI transfer has been executed.\n\nSincerely,\nFinance Department\n${AGX_BRAND.companyName}`;
+    emailBody = `Dear ${clientName},\n\nThis is a prompt notice that Invoice #${invoice.invoiceNumber} is due today, ${invoice.dueDate}.\n\nPayment Details:\n- Amount: ${currencySymbol}${balanceDue.toLocaleString()}\n- Bank: ${brand.bank.bankName}\n- Account No: ${brand.bank.accountNumber}\n- IFSC: ${brand.bank.ifsc}\n- UPI ID: ${brand.bank.upiId}\n\nKindly confirm once the wire or UPI transfer has been executed.\n\nSincerely,\nFinance Department\n${brand.companyName}`;
   } else if (stage === 'OVERDUE_3_DAYS') {
     const pastDays = Math.abs(daysDiff);
     stageLabel = `${pastDays} Day${pastDays > 1 ? 's' : ''} Overdue`;
     badgeColor = 'bg-rose-500/10 text-rose-400 border-rose-500/20';
     recommendedAction = 'Send Polite Overdue Follow-up';
 
-    whatsappMessage = `Hi ${clientName}, following up on Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}) which was due on ${invoice.dueDate} (${pastDays} days ago).\n\nCould you please check with your finance department regarding the disbursement schedule? Thank you for your continued partnership!\n\n${AGX_BRAND.companyName}`;
+    whatsappMessage = `Hi ${clientName}, following up on Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}) which was due on ${invoice.dueDate} (${pastDays} days ago).\n\nCould you please check with your finance department regarding the disbursement schedule? Thank you for your continued partnership!\n\n${brand.companyName}`;
 
     emailSubject = `Follow-up: Overdue Invoice #${invoice.invoiceNumber} - ${companyName}`;
-    emailBody = `Dear ${clientName},\n\nWe are writing to follow up on Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}), which had a due date of ${invoice.dueDate}.\n\nAccording to our records, payment has not yet been received. Could you please confirm if payment has been scheduled or let us know if there are any discrepancies we should resolve?\n\nThank you for your prompt attention.\n\nBest regards,\n${AGX_BRAND.signatoryName}\n${AGX_BRAND.enterpriseName}`;
+    emailBody = `Dear ${clientName},\n\nWe are writing to follow up on Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}), which had a due date of ${invoice.dueDate}.\n\nAccording to our records, payment has not yet been received. Could you please confirm if payment has been scheduled or let us know if there are any discrepancies we should resolve?\n\nThank you for your prompt attention.\n\nBest regards,\n${brand.signatoryName}\n${brand.enterpriseName}`;
   } else if (stage === 'CRITICAL_OVERDUE_7_DAYS') {
     const pastDays = Math.abs(daysDiff);
     stageLabel = `Escalated: ${pastDays} Days Overdue`;
     badgeColor = 'bg-red-600/20 text-red-400 border-red-500/40 animate-pulse';
     recommendedAction = 'Urgent Account Manager Escalation';
 
-    whatsappMessage = `URGENT: Hi ${clientName}, Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}) is now ${pastDays} days past due date (${invoice.dueDate}).\n\nPlease reach out directly today so we can ensure project sprint deliverables remain uninterrupted.\n\n${AGX_BRAND.signatoryName}\n${AGX_BRAND.companyName}`;
+    whatsappMessage = `URGENT: Hi ${clientName}, Invoice #${invoice.invoiceNumber} (${currencySymbol}${balanceDue.toLocaleString()}) is now ${pastDays} days past due date (${invoice.dueDate}).\n\nPlease reach out directly today so we can ensure project sprint deliverables remain uninterrupted.\n\n${brand.signatoryName}\n${brand.companyName}`;
 
     emailSubject = `URGENT ESCALATION: Pending Payment for Invoice #${invoice.invoiceNumber} (${pastDays} Days Overdue)`;
-    emailBody = `Dear ${clientName},\n\nThis is an urgent notice regarding Invoice #${invoice.invoiceNumber} for ${currencySymbol}${balanceDue.toLocaleString()}, which is now ${pastDays} days overdue.\n\nTo avoid any hold on active sprint deliverables or server configurations, please process the outstanding remittance today or contact us immediately.\n\nBank Remittance Details:\n- A/C Name: ${AGX_BRAND.bank.accountHolderName}\n- Bank: ${AGX_BRAND.bank.bankName}\n- A/C No: ${AGX_BRAND.bank.accountNumber}\n- IFSC: ${AGX_BRAND.bank.ifsc}\n- UPI: ${AGX_BRAND.bank.upiId}\n\nSincerely,\n${AGX_BRAND.signatoryName}\n${AGX_BRAND.designation}\n${AGX_BRAND.enterpriseName}`;
+    emailBody = `Dear ${clientName},\n\nThis is an urgent notice regarding Invoice #${invoice.invoiceNumber} for ${currencySymbol}${balanceDue.toLocaleString()}, which is now ${pastDays} days overdue.\n\nTo avoid any hold on active sprint deliverables or server configurations, please process the outstanding remittance today or contact us immediately.\n\nBank Remittance Details:\n- A/C Name: ${brand.bank.accountHolderName}\n- Bank: ${brand.bank.bankName}\n- A/C No: ${brand.bank.accountNumber}\n- IFSC: ${brand.bank.ifsc}\n- UPI: ${brand.bank.upiId}\n\nSincerely,\n${brand.signatoryName}\n${brand.designation}\n${brand.enterpriseName}`;
   }
 
   const whatsappUrl = cleanPhone 
@@ -145,9 +138,12 @@ export function analyzeInvoiceDunning(invoice: Invoice, clientPhone?: string, cl
 /**
  * Scans all invoices in the store and groups unpaid items by dunning urgency
  */
-export function getDunningRadarMetrics(invoices: Invoice[]) {
-  const unpaid = invoices.filter(i => i.status !== 'Paid');
-  const items = unpaid.map(inv => analyzeInvoiceDunning(inv));
+export function getDunningRadarMetrics(invoices: Invoice[], clients?: { id: string; phone?: string; email?: string }[]) {
+  const unpaid = invoices.filter(i => i.status !== 'Paid' && isCollectibleInvoice(i));
+  const items = unpaid.map(inv => {
+    const client = clients?.find(c => c.id === inv.clientId);
+    return analyzeInvoiceDunning(inv, client?.phone, client?.email);
+  });
 
   const upcoming = items.filter(i => i.stage === 'UPCOMING_3_DAYS');
   const dueToday = items.filter(i => i.stage === 'DUE_TODAY');

@@ -21,6 +21,9 @@ CREATE TABLE `profiles` (
     `phone` VARCHAR(64) NULL,
     `department` VARCHAR(128) NULL,
     `password_hash` TEXT NULL,
+    `token_version` INT NOT NULL DEFAULT 1,
+    `totp_enabled` TINYINT(1) NOT NULL DEFAULT 0,
+    `totp_secret_encrypted` TEXT NULL,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
     `permissions` JSON NULL,
     `last_active_at` DATETIME NULL,
@@ -59,6 +62,14 @@ CREATE TABLE `leads` (
     `partner_id` VARCHAR(36) NULL,
     `partner_name` VARCHAR(255) NULL,
     `partner_code` VARCHAR(64) NULL,
+    `sop_stage` VARCHAR(128) NULL DEFAULT 'Prospect Identified',
+    `product_category` VARCHAR(128) NULL,
+    `budget_range` VARCHAR(128) NULL,
+    `qualification` JSON NULL,
+    `problem_identified` TEXT NULL,
+    `current_process` VARCHAR(255) NULL,
+    `drive_folder_id` VARCHAR(255) NULL,
+    `drive_folder_url` TEXT NULL,
     `converted_client_id` VARCHAR(36) NULL,
     `converted_project_id` VARCHAR(36) NULL,
     `deleted_at` DATETIME NULL,
@@ -81,9 +92,11 @@ CREATE TABLE `lead_activities` (
     `user_name` VARCHAR(255) NOT NULL,
     `activity_type` VARCHAR(64) NOT NULL,
     `notes` TEXT NULL,
+    `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_lead_activities_lead` (`lead_id`),
+    KEY `idx_lead_activities_deleted` (`deleted_at`),
     CONSTRAINT `fk_lead_activities_lead` FOREIGN KEY (`lead_id`) REFERENCES `leads` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -191,6 +204,13 @@ CREATE TABLE `invoices` (
     `quotation_number` VARCHAR(64) NULL,
     `terms_conditions` TEXT NULL,
     `notes` TEXT NULL,
+    `is_recurring` TINYINT(1) NOT NULL DEFAULT 0,
+    `recurring_interval` VARCHAR(32) NULL,
+    `next_recurrence_date` DATE NULL,
+    `credit_note_number` VARCHAR(64) NULL,
+    `refund_amount` DECIMAL(14, 2) NULL,
+    `parent_invoice_id` VARCHAR(36) NULL,
+    `reminder_log` JSON NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
@@ -211,17 +231,21 @@ CREATE TABLE `project_milestones` (
     `id` VARCHAR(36) NOT NULL,
     `project_id` VARCHAR(36) NOT NULL,
     `title` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
     `due_date` DATE NULL,
     `status` VARCHAR(64) NOT NULL DEFAULT 'Pending',
     `progress` INT NOT NULL DEFAULT 0,
     `amount` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
+    `sort_order` INT NOT NULL DEFAULT 0,
     `order_index` INT NOT NULL DEFAULT 0,
     `invoice_id` VARCHAR(36) NULL,
     `is_invoiced` TINYINT(1) NOT NULL DEFAULT 0,
+    `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_milestones_project` (`project_id`),
     KEY `idx_milestones_invoice` (`invoice_id`),
+    KEY `idx_milestones_deleted` (`deleted_at`),
     CONSTRAINT `fk_milestones_project` FOREIGN KEY (`project_id`) REFERENCES `projects` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_milestones_invoice` FOREIGN KEY (`invoice_id`) REFERENCES `invoices` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -245,6 +269,9 @@ CREATE TABLE `tasks` (
     `due_date` DATE NULL,
     `estimated_hours` DECIMAL(8, 2) NOT NULL DEFAULT 0.00,
     `actual_hours` DECIMAL(8, 2) NOT NULL DEFAULT 0.00,
+    `origin_issue_id` VARCHAR(36) NULL,
+    `subtasks` JSON NULL,
+    `comments` JSON NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -330,6 +357,17 @@ CREATE TABLE `agreements` (
     `status` VARCHAR(64) NOT NULL DEFAULT 'Draft',
     `signed_date` DATE NULL,
     `file_url` TEXT NULL,
+    `template_id` VARCHAR(36) NULL,
+    `signing_mode` VARCHAR(32) NULL DEFAULT 'manual',
+    `signing_order` VARCHAR(32) NULL DEFAULT 'parallel',
+    `rendered_body` JSON NULL,
+    `fields_json` JSON NULL,
+    `field_values_json` JSON NULL,
+    `signed_file_url` TEXT NULL,
+    `certificate_hash` VARCHAR(128) NULL,
+    `declined_reason` TEXT NULL,
+    `sent_at` DATETIME NULL,
+    `completed_at` DATETIME NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
@@ -352,15 +390,21 @@ CREATE TABLE `documents` (
     `client_id` VARCHAR(36) NULL,
     `project_id` VARCHAR(36) NULL,
     `lead_id` VARCHAR(36) NULL,
+    `referral_id` VARCHAR(36) NULL,
     `lead_name` VARCHAR(255) NULL,
     `file_url` TEXT NOT NULL,
+    `download_url` TEXT NULL,
     `file_size` VARCHAR(64) NULL,
     `uploaded_by` VARCHAR(255) NULL,
+    `drive_file_id` VARCHAR(255) NULL,
+    `drive_folder_id` VARCHAR(255) NULL,
+    `drive_folder_url` TEXT NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_documents_client` (`client_id`),
     KEY `idx_documents_project` (`project_id`),
+    KEY `idx_documents_referral` (`referral_id`),
     KEY `idx_documents_deleted` (`deleted_at`),
     CONSTRAINT `fk_documents_client` FOREIGN KEY (`client_id`) REFERENCES `clients` (`id`) ON DELETE SET NULL,
     CONSTRAINT `fk_documents_project` FOREIGN KEY (`project_id`) REFERENCES `projects` (`id`) ON DELETE SET NULL,
@@ -383,6 +427,8 @@ CREATE TABLE `credentials_vault` (
     `notes` TEXT NULL,
     `access_roles` JSON NULL,
     `environment` VARCHAR(64) NOT NULL DEFAULT 'Production',
+    `rotation_reminder_days` INT NULL DEFAULT 90,
+    `last_rotated_at` DATETIME NULL,
     `status` VARCHAR(64) NOT NULL DEFAULT 'Active',
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -429,15 +475,31 @@ DROP TABLE IF EXISTS `notifications`;
 CREATE TABLE `notifications` (
     `id` VARCHAR(36) NOT NULL,
     `user_id` VARCHAR(36) NULL,
+    `target_role` VARCHAR(64) NULL,
     `title` VARCHAR(255) NOT NULL,
     `message` TEXT NOT NULL,
     `notification_type` VARCHAR(32) NOT NULL DEFAULT 'info',
     `is_read` TINYINT(1) NOT NULL DEFAULT 0,
     `link` VARCHAR(255) NULL,
+    `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_notifications_user` (`user_id`),
-    KEY `idx_notifications_read` (`is_read`)
+    KEY `idx_notifications_target_role` (`target_role`),
+    KEY `idx_notifications_read` (`is_read`),
+    KEY `idx_notifications_deleted` (`deleted_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 15b. Per-User Broadcast Notification Read Receipts Table
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `notification_reads`;
+CREATE TABLE `notification_reads` (
+    `notification_id` VARCHAR(36) NOT NULL,
+    `user_id` VARCHAR(36) NOT NULL,
+    `read_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`notification_id`, `user_id`),
+    KEY `idx_notif_reads_user` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
@@ -454,9 +516,11 @@ CREATE TABLE `audit_logs` (
     `description` TEXT NOT NULL,
     `before_state` JSON NULL,
     `after_state` JSON NULL,
+    `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_audit_entity` (`entity_type`, `entity_id`),
+    KEY `idx_audit_deleted` (`deleted_at`),
     KEY `idx_audit_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -508,6 +572,7 @@ CREATE TABLE `partners` (
     `company` VARCHAR(255) NULL,
     `phone` VARCHAR(64) NULL,
     `password_hash` TEXT NULL,
+    `token_version` INT NOT NULL DEFAULT 1,
     `referral_code` VARCHAR(64) NOT NULL,
     `commission_rate` DECIMAL(5, 4) NOT NULL DEFAULT 0.1000,
     `status` VARCHAR(64) NOT NULL DEFAULT 'Active',
@@ -528,6 +593,9 @@ CREATE TABLE `partners` (
     `custom_rate_set_by` VARCHAR(255) NULL,
     `google_id` VARCHAR(255) NULL,
     `avatar_url` TEXT NULL,
+    `primary_product_focus` VARCHAR(128) NULL,
+    `secondary_product_focus` VARCHAR(128) NULL,
+    `sprint_goal` VARCHAR(255) NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -552,21 +620,38 @@ CREATE TABLE `partner_referrals` (
     `client_email` VARCHAR(255) NULL,
     `client_phone` VARCHAR(64) NULL,
     `company` VARCHAR(255) NULL,
+    `city` VARCHAR(128) NULL,
     `project_type` VARCHAR(128) NOT NULL DEFAULT 'AI Automation',
+    `product_category` VARCHAR(128) NULL,
+    `budget_range` VARCHAR(128) NULL,
+    `sop_stage` VARCHAR(128) NULL DEFAULT 'Prospect Identified',
+    `problem_identified` TEXT NULL,
+    `current_process` VARCHAR(255) NULL,
     `deal_value` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
     `total_paid` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
+    `cash_collected_amount` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
     `pending_payment` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
     `deal_status` VARCHAR(64) NOT NULL DEFAULT 'NEW',
     `payment_status` VARCHAR(64) NOT NULL DEFAULT 'Pending',
     `commission_rate` DECIMAL(5, 4) NOT NULL DEFAULT 0.1000,
     `commission_earned` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
     `commission_paid` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
+    `next_action` TEXT NULL,
+    `next_follow_up_date` DATE NULL,
+    `follow_up_cadence_day` INT NOT NULL DEFAULT 1,
+    `qualification` JSON NULL,
+    `demo_request_id` VARCHAR(36) NULL,
+    `demo_scheduled_at` VARCHAR(128) NULL,
+    `utr_submissions` JSON NULL,
+    `drive_folder_id` VARCHAR(255) NULL,
+    `drive_folder_url` TEXT NULL,
     `notes` TEXT NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_referrals_partner` (`partner_id`),
+    KEY `idx_referrals_lead` (`lead_id`),
     KEY `idx_referrals_deleted` (`deleted_at`),
     CONSTRAINT `fk_referrals_partner` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_referrals_lead` FOREIGN KEY (`lead_id`) REFERENCES `leads` (`id`) ON DELETE SET NULL,
@@ -586,6 +671,12 @@ CREATE TABLE `partner_payouts` (
     `payment_method` VARCHAR(64) NOT NULL DEFAULT 'UPI',
     `transaction_ref` VARCHAR(128) NULL,
     `status` VARCHAR(64) NOT NULL DEFAULT 'Completed',
+    `tds_rate` DECIMAL(5, 4) NOT NULL DEFAULT 0.0500,
+    `tds_amount` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
+    `net_disbursed` DECIMAL(14, 2) NOT NULL DEFAULT 0.00,
+    `voucher_number` VARCHAR(64) NULL,
+    `utr_number` VARCHAR(128) NULL,
+    `pan_tax_id` VARCHAR(32) NULL,
     `notes` TEXT NULL,
     `deleted_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -606,6 +697,13 @@ CREATE TABLE `quotations` (
     `lead_name` VARCHAR(255) NULL,
     `client_id` VARCHAR(36) NULL,
     `client_name` VARCHAR(255) NOT NULL,
+    `recipient_name` VARCHAR(255) NULL,
+    `company_name` VARCHAR(255) NULL,
+    `service_title` VARCHAR(255) NULL,
+    `target_type` VARCHAR(32) NULL DEFAULT 'client',
+    `client_email` VARCHAR(255) NULL,
+    `client_address` TEXT NULL,
+    `contact_person` VARCHAR(255) NULL,
     `project_id` VARCHAR(36) NULL,
     `project_name` VARCHAR(255) NULL,
     `issue_date` DATE NOT NULL,
@@ -642,6 +740,188 @@ CREATE TABLE `quotations` (
     CONSTRAINT `fk_quotations_lead` FOREIGN KEY (`lead_id`) REFERENCES `leads` (`id`) ON DELETE SET NULL,
     CONSTRAINT `fk_quotations_client` FOREIGN KEY (`client_id`) REFERENCES `clients` (`id`) ON DELETE SET NULL,
     CONSTRAINT `fk_quotations_project` FOREIGN KEY (`project_id`) REFERENCES `projects` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 22. Partner Daily EOD Prospecting Reports Table
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `partner_eod_reports`;
+CREATE TABLE `partner_eod_reports` (
+    `id` VARCHAR(36) NOT NULL,
+    `partner_id` VARCHAR(36) NOT NULL,
+    `partner_name` VARCHAR(255) NOT NULL,
+    `date` VARCHAR(32) NOT NULL,
+    `city` VARCHAR(128) NULL,
+    `primary_category` VARCHAR(128) NOT NULL,
+    `secondary_category` VARCHAR(128) NULL,
+    `metrics` JSON NULL,
+    `observations` JSON NULL,
+    `submitted_at` VARCHAR(64) NULL,
+    `reviewed_by_admin` TINYINT(1) NOT NULL DEFAULT 0,
+    `admin_feedback` TEXT NULL,
+    `reviewed_at` VARCHAR(64) NULL,
+    `reviewed_by` VARCHAR(255) NULL,
+    `deleted_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_eod_partner` (`partner_id`),
+    KEY `idx_eod_date` (`date`),
+    KEY `idx_eod_deleted` (`deleted_at`),
+    CONSTRAINT `fk_eod_partner` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 23. Technical Demo Booking & Handoff Queue Table
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `demo_booking_requests`;
+CREATE TABLE `demo_booking_requests` (
+    `id` VARCHAR(36) NOT NULL,
+    `partner_id` VARCHAR(36) NOT NULL,
+    `partner_name` VARCHAR(255) NOT NULL,
+    `referral_id` VARCHAR(36) NULL,
+    `client_name` VARCHAR(255) NOT NULL,
+    `company` VARCHAR(255) NOT NULL,
+    `phone` VARCHAR(64) NULL,
+    `city` VARCHAR(128) NULL,
+    `product` VARCHAR(128) NOT NULL,
+    `current_process` VARCHAR(255) NULL,
+    `identified_problem` TEXT NULL,
+    `attendees` TEXT NULL,
+    `slot_preference_1` VARCHAR(128) NULL,
+    `slot_preference_2` VARCHAR(128) NULL,
+    `confirmed_slot` VARCHAR(128) NULL,
+    `meeting_link` TEXT NULL,
+    `assigned_tech_lead` VARCHAR(255) NULL,
+    `status` VARCHAR(64) NOT NULL DEFAULT 'Requested',
+    `demo_notes` TEXT NULL,
+    `next_step` TEXT NULL,
+    `deleted_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_demo_partner` (`partner_id`),
+    KEY `idx_demo_referral` (`referral_id`),
+    KEY `idx_demo_status` (`status`),
+    KEY `idx_demo_deleted` (`deleted_at`),
+    CONSTRAINT `fk_demo_partner` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_demo_referral` FOREIGN KEY (`referral_id`) REFERENCES `partner_referrals` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 24. Partner Weekly Call Gametape Coaching Reviews Table
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `partner_gametape_reviews`;
+CREATE TABLE `partner_gametape_reviews` (
+    `id` VARCHAR(36) NOT NULL,
+    `partner_id` VARCHAR(36) NOT NULL,
+    `partner_name` VARCHAR(255) NOT NULL,
+    `prospect_business` VARCHAR(255) NOT NULL,
+    `call_date` VARCHAR(32) NOT NULL,
+    `reviewer_name` VARCHAR(255) NOT NULL,
+    `scores` JSON NULL,
+    `overall_notes` TEXT NULL,
+    `one_improvement_focus` TEXT NULL,
+    `deleted_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_gametape_partner` (`partner_id`),
+    KEY `idx_gametape_date` (`call_date`),
+    KEY `idx_gametape_deleted` (`deleted_at`),
+    CONSTRAINT `fk_gametape_partner` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 25. Agreement Templates Table (DocuSeal-inspired Reusable Blueprints)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `agreement_templates`;
+CREATE TABLE `agreement_templates` (
+    `id` VARCHAR(36) NOT NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `category` VARCHAR(64) NOT NULL DEFAULT 'Master Service Agreement',
+    `source_type` VARCHAR(32) NOT NULL DEFAULT 'smart_html',
+    `template_body` JSON NULL,
+    `file_url` TEXT NULL,
+    `page_count` INT NOT NULL DEFAULT 1,
+    `roles_json` JSON NULL,
+    `fields_json` JSON NULL,
+    `is_default` TINYINT(1) NOT NULL DEFAULT 0,
+    `created_by` VARCHAR(255) NULL,
+    `deleted_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_agr_tpl_category` (`category`),
+    KEY `idx_agr_tpl_deleted` (`deleted_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 26. Agreement Signers Table (Per-Recipient Tokens & Signatures)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `agreement_signers`;
+CREATE TABLE `agreement_signers` (
+    `id` VARCHAR(36) NOT NULL,
+    `agreement_id` VARCHAR(36) NOT NULL,
+    `role_id` VARCHAR(64) NOT NULL DEFAULT 'client',
+    `role_name` VARCHAR(128) NOT NULL DEFAULT 'Client Signatory',
+    `signer_order` INT NOT NULL DEFAULT 1,
+    `name` VARCHAR(255) NOT NULL,
+    `email` VARCHAR(255) NOT NULL,
+    `phone` VARCHAR(64) NULL,
+    `company` VARCHAR(255) NULL,
+    `signing_token` VARCHAR(128) NOT NULL,
+    `status` VARCHAR(32) NOT NULL DEFAULT 'Pending',
+    `signature_data` LONGTEXT NULL,
+    `signature_type` VARCHAR(32) NULL,
+    `field_values_json` JSON NULL,
+    `viewed_at` DATETIME NULL,
+    `signed_at` DATETIME NULL,
+    `declined_at` DATETIME NULL,
+    `decline_reason` TEXT NULL,
+    `ip_address` VARCHAR(128) NULL,
+    `user_agent` TEXT NULL,
+    `deleted_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_agr_signer_token` (`signing_token`),
+    KEY `idx_agr_signer_agreement` (`agreement_id`),
+    KEY `idx_agr_signer_status` (`status`),
+    KEY `idx_agr_signer_deleted` (`deleted_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 27. Agreement Events Table (Tamper-Proof Audit Trail)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `agreement_events`;
+CREATE TABLE `agreement_events` (
+    `id` VARCHAR(36) NOT NULL,
+    `agreement_id` VARCHAR(36) NOT NULL,
+    `signer_id` VARCHAR(36) NULL,
+    `event_type` VARCHAR(32) NOT NULL,
+    `actor_name` VARCHAR(255) NOT NULL,
+    `actor_email` VARCHAR(255) NULL,
+    `ip_address` VARCHAR(128) NULL,
+    `user_agent` TEXT NULL,
+    `metadata_json` JSON NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_agr_evt_agreement` (`agreement_id`),
+    KEY `idx_agr_evt_type` (`event_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 28. Company Settings Table (Singleton Business & Billing Configuration)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `company_settings`;
+CREATE TABLE `company_settings` (
+    `id` VARCHAR(36) NOT NULL,
+    `settings_json` JSON NOT NULL,
+    `updated_by` VARCHAR(255) NULL,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Re-enable Foreign Key Checks

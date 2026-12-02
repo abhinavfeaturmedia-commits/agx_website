@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Award, Plus, Star, X, Check, Calendar, User, MessageSquare, AlertCircle } from 'lucide-react';
 import { Partner, PartnerGametapeReview } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
+import { NativeModal } from '../../ui/NativeModal';
+import { CustomSelect } from '../../ui/CustomSelect';
+import { CustomDatePicker } from '../../ui/CustomDatePicker';
 
 interface AdminGametapeHubProps {
   partners: Partner[];
@@ -18,6 +21,12 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedPartnerId, setSelectedPartnerId] = useState<string>(partners[0]?.id || '');
+
+  useEffect(() => {
+    if (!selectedPartnerId && partners.length > 0) {
+      setSelectedPartnerId(partners[0].id);
+    }
+  }, [partners, selectedPartnerId]);
   const [prospectBusiness, setProspectBusiness] = useState<string>('');
   const [callDate, setCallDate] = useState<string>(new Date().toISOString().split('T')[0]);
 
@@ -214,85 +223,92 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
       </div>
 
       {/* Record Gametape Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-          <div className="w-full max-w-xl max-h-[90vh] bg-white rounded-3xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden">
-            <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 to-white">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-700 font-black flex items-center justify-center">
-                  <Award size={20} />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-base text-gray-900 font-['Outfit']">
-                    Record Sales Call Gametape
-                  </h3>
-                  <p className="text-xs text-gray-500">
-                    SOP Section 15 &bull; 8-Point Call Coaching Evaluation
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors"
-              >
-                <X size={16} />
-              </button>
+      <NativeModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        titleId="record-gametape-modal-title"
+        className="w-full max-w-xl max-h-[90dvh] bg-white rounded-3xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden"
+      >
+        <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 to-white">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-700 font-black flex items-center justify-center shrink-0">
+              <Award size={20} />
+            </div>
+            <div>
+              <h3 id="record-gametape-modal-title" className="font-extrabold text-base text-gray-900 font-['Outfit']">
+                Record Sales Call Gametape
+              </h3>
+              <p className="text-xs text-gray-500">
+                SOP Section 15 &bull; 8-Point Call Coaching Evaluation
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(false)}
+            aria-label="Close modal"
+            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors cursor-pointer shrink-0"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Select Partner *</label>
+              <CustomSelect
+                value={selectedPartnerId}
+                onChange={(val) => setSelectedPartnerId(val)}
+                ariaLabel="Select Partner"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold py-2"
+                options={partners.map(p => ({ value: p.id, label: p.name }))}
+              />
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Select Partner *</label>
-                  <select
-                    value={selectedPartnerId}
-                    onChange={e => setSelectedPartnerId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-semibold focus:outline-hidden"
-                  >
-                    {partners.map(p => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Prospect Business *</label>
+              <input
+                type="text"
+                value={prospectBusiness}
+                onChange={e => setProspectBusiness(e.target.value)}
+                placeholder="e.g. Apex Car Zone"
+                className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs outline-none focus:border-black"
+                required
+              />
+            </div>
 
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Prospect Business *</label>
-                  <input
-                    type="text"
-                    value={prospectBusiness}
-                    onChange={e => setProspectBusiness(e.target.value)}
-                    placeholder="e.g. Apex Car Zone"
-                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs"
-                    required
-                  />
-                </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Call Date *</label>
+              <CustomDatePicker
+                ariaLabel="Call Date"
+                required
+                value={callDate}
+                onChange={val => setCallDate(val)}
+              />
+            </div>
+          </div>
 
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Call Date *</label>
-                  <input
-                    type="date"
-                    value={callDate}
-                    onChange={e => setCallDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-semibold"
-                    required
-                  />
-                </div>
-              </div>
+          {/* 8-Point Rubric Rating Inputs */}
+          <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-3">
+            <span className="font-extrabold text-gray-900 text-xs block">
+              8-Point Evaluation (Rate 1 to 5)
+            </span>
 
-              {/* 8-Point Rubric Rating Inputs */}
-              <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-3">
-                <span className="font-extrabold text-gray-900 text-xs block">
-                  8-Point Evaluation (Rate 1 to 5)
-                </span>
-                
-                <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-[10px] font-bold text-gray-600 block">1. Researched Business</label>
                     <input
                       type="number"
                       min={1}
                       max={5}
-                      value={researchedBusiness}
-                      onChange={e => setResearchedBusiness(parseInt(e.target.value) || 1)}
+                      value={researchedBusiness || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setResearchedBusiness(0); return; }
+                        setResearchedBusiness(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!researchedBusiness || researchedBusiness < 1) setResearchedBusiness(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -303,8 +319,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={reachedDecisionMaker}
-                      onChange={e => setReachedDecisionMaker(parseInt(e.target.value) || 1)}
+                      value={reachedDecisionMaker || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setReachedDecisionMaker(0); return; }
+                        setReachedDecisionMaker(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!reachedDecisionMaker || reachedDecisionMaker < 1) setReachedDecisionMaker(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -315,8 +336,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={relevantQuestions}
-                      onChange={e => setRelevantQuestions(parseInt(e.target.value) || 1)}
+                      value={relevantQuestions || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setRelevantQuestions(0); return; }
+                        setRelevantQuestions(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!relevantQuestions || relevantQuestions < 1) setRelevantQuestions(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -327,8 +353,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={listeningVsInterrupting}
-                      onChange={e => setListeningVsInterrupting(parseInt(e.target.value) || 1)}
+                      value={listeningVsInterrupting || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setListeningVsInterrupting(0); return; }
+                        setListeningVsInterrupting(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!listeningVsInterrupting || listeningVsInterrupting < 1) setListeningVsInterrupting(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -339,8 +370,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={identifiedRealProblem}
-                      onChange={e => setIdentifiedRealProblem(parseInt(e.target.value) || 1)}
+                      value={identifiedRealProblem || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setIdentifiedRealProblem(0); return; }
+                        setIdentifiedRealProblem(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!identifiedRealProblem || identifiedRealProblem < 1) setIdentifiedRealProblem(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -351,8 +387,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={productClarity}
-                      onChange={e => setProductClarity(parseInt(e.target.value) || 1)}
+                      value={productClarity || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setProductClarity(0); return; }
+                        setProductClarity(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!productClarity || productClarity < 1) setProductClarity(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -363,8 +404,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={definiteNextStep}
-                      onChange={e => setDefiniteNextStep(parseInt(e.target.value) || 1)}
+                      value={definiteNextStep || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setDefiniteNextStep(0); return; }
+                        setDefiniteNextStep(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!definiteNextStep || definiteNextStep < 1) setDefiniteNextStep(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -375,8 +421,13 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                       type="number"
                       min={1}
                       max={5}
-                      value={crmHygiene}
-                      onChange={e => setCrmHygiene(parseInt(e.target.value) || 1)}
+                      value={crmHygiene || ''}
+                      onChange={e => {
+                        const raw = e.target.value;
+                        if (raw === '') { setCrmHygiene(0); return; }
+                        setCrmHygiene(Math.min(5, Math.max(1, parseInt(raw, 10) || 1)));
+                      }}
+                      onBlur={() => { if (!crmHygiene || crmHygiene < 1) setCrmHygiene(1); }}
                       className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 font-mono font-bold"
                     />
                   </div>
@@ -427,9 +478,7 @@ export const AdminGametapeHub: React.FC<AdminGametapeHubProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </NativeModal>
     </div>
   );
 };

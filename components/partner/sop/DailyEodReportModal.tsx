@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { FileCheck, X, TrendingUp, CheckCircle2, MessageSquare, AlertCircle } from 'lucide-react';
 import { Partner, AgxProductCategory, AGX_PRODUCT_CATEGORIES, PartnerEodReport, PartnerEodMetrics, PartnerEodObservations } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
 import { CustomSelect } from '../../ui/CustomSelect';
+import { CustomDatePicker } from '../../ui/CustomDatePicker';
+import { NativeModal } from '../../ui/NativeModal';
 
 interface DailyEodReportModalProps {
   partner: Partner;
@@ -20,7 +22,8 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
   onClose,
   onSubmitReport
 }) => {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const nowLocal = new Date();
+  const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
 
   const [date, setDate] = useState<string>(existingReport?.date || todayStr);
   const [city, setCity] = useState<string>(existingReport?.city || '');
@@ -31,16 +34,16 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
     existingReport?.secondaryCategory || partner.secondaryProductFocus || 'Car Rental CRM / GaadiDesk'
   );
 
-  // Metrics
-  const [researched, setResearched] = useState<number>(existingReport?.metrics.researched ?? 25);
-  const [contactAttempts, setContactAttempts] = useState<number>(existingReport?.metrics.contactAttempts ?? 25);
-  const [meaningfulConversations, setMeaningfulConversations] = useState<number>(existingReport?.metrics.meaningfulConversations ?? 5);
-  const [decisionMakersReached, setDecisionMakersReached] = useState<number>(existingReport?.metrics.decisionMakersReached ?? 3);
-  const [qualifiedProspects, setQualifiedProspects] = useState<number>(existingReport?.metrics.qualifiedProspects ?? 2);
-  const [demosBooked, setDemosBooked] = useState<number>(existingReport?.metrics.demosBooked ?? 1);
+  // Metrics (initialized cleanly to 0; SOP targets displayed in labels/placeholders)
+  const [researched, setResearched] = useState<number>(existingReport?.metrics.researched ?? 0);
+  const [contactAttempts, setContactAttempts] = useState<number>(existingReport?.metrics.contactAttempts ?? 0);
+  const [meaningfulConversations, setMeaningfulConversations] = useState<number>(existingReport?.metrics.meaningfulConversations ?? 0);
+  const [decisionMakersReached, setDecisionMakersReached] = useState<number>(existingReport?.metrics.decisionMakersReached ?? 0);
+  const [qualifiedProspects, setQualifiedProspects] = useState<number>(existingReport?.metrics.qualifiedProspects ?? 0);
+  const [demosBooked, setDemosBooked] = useState<number>(existingReport?.metrics.demosBooked ?? 0);
   const [demosCompleted, setDemosCompleted] = useState<number>(existingReport?.metrics.demosCompleted ?? 0);
   const [proposalsRequested, setProposalsRequested] = useState<number>(existingReport?.metrics.proposalsRequested ?? 0);
-  const [followUpsCompleted, setFollowUpsCompleted] = useState<number>(existingReport?.metrics.followUpsCompleted ?? 10);
+  const [followUpsCompleted, setFollowUpsCompleted] = useState<number>(existingReport?.metrics.followUpsCompleted ?? 0);
   const [dealsWon, setDealsWon] = useState<number>(existingReport?.metrics.dealsWon ?? 0);
   const [cashCollected, setCashCollected] = useState<number>(existingReport?.metrics.cashCollected ?? 0);
 
@@ -50,14 +53,60 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
   const [supportNeeded, setSupportNeeded] = useState<string>(existingReport?.observations.supportNeeded || '');
   const [blockers, setBlockers] = useState<string>(existingReport?.observations.blockers || '');
   const [tomorrowPriority, setTomorrowPriority] = useState<string>(existingReport?.observations.tomorrowPriority || '');
+  const [fieldErrors, setFieldErrors] = useState<{ date?: string; tomorrowPriority?: string }>({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setDate(existingReport?.date || todayStr);
+    setCity(existingReport?.city || '');
+    setPrimaryCategory(existingReport?.primaryCategory || partner.primaryProductFocus || 'Pre-owned Car CRM');
+    setSecondaryCategory(existingReport?.secondaryCategory || partner.secondaryProductFocus || 'Car Rental CRM / GaadiDesk');
+    setResearched(existingReport?.metrics.researched ?? 0);
+    setContactAttempts(existingReport?.metrics.contactAttempts ?? 0);
+    setMeaningfulConversations(existingReport?.metrics.meaningfulConversations ?? 0);
+    setDecisionMakersReached(existingReport?.metrics.decisionMakersReached ?? 0);
+    setQualifiedProspects(existingReport?.metrics.qualifiedProspects ?? 0);
+    setDemosBooked(existingReport?.metrics.demosBooked ?? 0);
+    setDemosCompleted(existingReport?.metrics.demosCompleted ?? 0);
+    setProposalsRequested(existingReport?.metrics.proposalsRequested ?? 0);
+    setFollowUpsCompleted(existingReport?.metrics.followUpsCompleted ?? 0);
+    setDealsWon(existingReport?.metrics.dealsWon ?? 0);
+    setCashCollected(existingReport?.metrics.cashCollected ?? 0);
+    setBestIndustry(existingReport?.observations.bestIndustry || '');
+    setCommonObjections(existingReport?.observations.commonObjections || '');
+    setSupportNeeded(existingReport?.observations.supportNeeded || '');
+    setBlockers(existingReport?.observations.blockers || '');
+    setTomorrowPriority(existingReport?.observations.tomorrowPriority || '');
+    setFieldErrors({});
+  }, [existingReport, partner.primaryProductFocus, partner.secondaryProductFocus, isOpen, todayStr]);
 
   if (!isOpen) return null;
 
+  const validateField = (field: 'date' | 'tomorrowPriority', val: string) => {
+    setFieldErrors(prev => {
+      const next = { ...prev };
+      if (field === 'date') {
+        if (!val.trim()) next.date = 'Report date is required.';
+        else delete next.date;
+      }
+      if (field === 'tomorrowPriority') {
+        if (val.trim().length < 3) next.tomorrowPriority = 'Please state tomorrow\'s top priority (at least 3 characters).';
+        else delete next.tomorrowPriority;
+      }
+      return next;
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-
-    if (!tomorrowPriority.trim()) {
-      toast.warning('Priority Required', 'Please fill tomorrow\'s priority in the daily observations.');
+    const errs: { date?: string; tomorrowPriority?: string } = {};
+    if (!date.trim()) errs.date = 'Report date is required.';
+    if (tomorrowPriority.trim().length < 3) {
+      errs.tomorrowPriority = 'Please state tomorrow\'s top priority (at least 3 characters).';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      toast.warning('Validation Needed', errs.tomorrowPriority || errs.date || 'Check highlighted fields.');
       return;
     }
 
@@ -98,21 +147,26 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="eod-report-modal-title"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="w-full max-w-2xl max-h-[92vh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[92dvh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 to-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-black text-[#CCFF00] font-black flex items-center justify-center">
+            <div className="w-10 h-10 rounded-2xl bg-black text-[#CCFF00] font-black flex items-center justify-center shrink-0">
               <FileCheck size={20} />
             </div>
             <div>
-              <h3 className="font-extrabold text-base text-gray-900 font-['Outfit']">
+              <h3 id="eod-report-modal-title" className="font-extrabold text-base text-gray-900 font-['Outfit']">
                 Daily End-of-Day (EOD) Prospecting Report
               </h3>
               <p className="text-xs text-gray-500">
@@ -121,8 +175,10 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close EOD report modal"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors"
+            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
@@ -142,14 +198,23 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
           {/* Date, City, Focus Categories */}
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
-              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Date *</label>
-              <input
-                type="date"
-                value={date}
-                onChange={e => setDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-semibold focus:outline-hidden focus:border-black"
+              <label htmlFor="eod-report-date" className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Date *</label>
+              <CustomDatePicker
+                id="eod-report-date"
+                ariaLabel="Report Date"
                 required
+                value={date}
+                onChange={val => {
+                  setDate(val);
+                  if (fieldErrors.date) validateField('date', val);
+                }}
+                onBlur={() => validateField('date', date)}
+                ariaInvalid={Boolean(fieldErrors.date)}
+                ariaDescribedBy={fieldErrors.date ? 'eod-date-error' : undefined}
               />
+              {fieldErrors.date && (
+                <p id="eod-date-error" role="alert" className="text-[10px] text-rose-600 font-semibold mt-1">{fieldErrors.date}</p>
+              )}
             </div>
             <div>
               <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">City Covered</label>
@@ -377,17 +442,31 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
             </div>
 
             <div>
-              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">
+              <label htmlFor="eod-tomorrow-priority" className="text-[10px] font-bold uppercase text-gray-500 block mb-1">
                 5. What is tomorrow's top priority? *
               </label>
               <input
+                id="eod-tomorrow-priority"
                 type="text"
                 value={tomorrowPriority}
-                onChange={e => setTomorrowPriority(e.target.value)}
+                onChange={e => {
+                  setTomorrowPriority(e.target.value);
+                  if (fieldErrors.tomorrowPriority) validateField('tomorrowPriority', e.target.value);
+                }}
+                onBlur={e => validateField('tomorrowPriority', e.target.value)}
+                aria-invalid={Boolean(fieldErrors.tomorrowPriority)}
+                aria-describedby={fieldErrors.tomorrowPriority ? 'eod-priority-error' : undefined}
                 placeholder="e.g. Follow up with 4 qualified prospects, complete 2 scheduled demos"
-                className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs focus:outline-hidden focus:border-black"
+                className={`w-full px-3 py-2 rounded-xl bg-gray-50 border text-xs focus:outline-hidden ${
+                  fieldErrors.tomorrowPriority ? 'border-rose-400 focus:border-rose-500' : 'border-gray-200 focus:border-black'
+                }`}
                 required
               />
+              {fieldErrors.tomorrowPriority && (
+                <p id="eod-priority-error" role="alert" className="text-[10px] text-rose-600 font-semibold mt-1">
+                  {fieldErrors.tomorrowPriority}
+                </p>
+              )}
             </div>
           </div>
 
@@ -410,7 +489,7 @@ export const DailyEodReportModal: React.FC<DailyEodReportModalProps> = ({
           </div>
         </form>
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };
 

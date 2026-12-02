@@ -5,9 +5,17 @@ import {
   CheckCircle2, ArrowUpRight, Filter, Download, Sparkles, Target, Layers,
   DollarSign, ArrowRight, ShieldCheck, Zap
 } from 'lucide-react';
-import { useCrmStore } from '../../lib/crmStore';
+import { useCrmStore, isSettledPaymentStatus } from '../../lib/crmStore';
+import {
+  convertToBaseInr,
+  getCalendarQuarterBounds,
+  isCollectibleInvoice,
+  parsePlainDateParts,
+  toLocalDateKey
+} from '../../lib/crmHelpers';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
+import { CustomSelect } from '../ui/CustomSelect';
 
 interface AnalyticsViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -16,7 +24,7 @@ interface AnalyticsViewProps {
 
 export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate }) => {
   const {
-    leads, clients, projects, tasks, invoices, payments, expenses,
+    leads, clients, projects, tasks, invoices, payments, expenses, partnerPayouts,
     currentUser
   } = store;
 
@@ -43,67 +51,81 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
     return service;
   };
 
-  // Filter entities by date range
+  // Filter entities by true calendar date range
   const filteredData = useMemo(() => {
     const now = new Date();
+    const todayParts = parsePlainDateParts(now) || { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
+    const quarterBounds = getCalendarQuarterBounds(now);
+    const fxRates = store.companySettings?.fxRates;
     const isMonth = dateRange === 'This Month';
     const isQuarter = dateRange.startsWith('This Quarter');
     const isYear = dateRange.startsWith('This Year');
 
     const filterDate = (dateStr?: string) => {
       if (!dateStr) return true;
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return true;
+      const parts = parsePlainDateParts(dateStr);
+      if (!parts) return true;
 
       if (isMonth) {
-        return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+        return parts.year === todayParts.year && parts.month === todayParts.month;
       }
       if (isQuarter) {
-        const diffMs = now.getTime() - d.getTime();
-        return diffMs >= 0 && diffMs <= 90 * 24 * 60 * 60 * 1000;
+        const key = toLocalDateKey(dateStr);
+        return key >= quarterBounds.startKey && key <= quarterBounds.endKey;
       }
       if (isYear) {
-        return d.getFullYear() === now.getFullYear();
+        return parts.year === todayParts.year;
       }
       return true;
     };
 
     const fLeads = leads.filter(l => filterDate(l.createdAt));
-    const fPayments = payments.filter(p => filterDate(p.paymentDate || p.createdAt));
-    const fExpenses = expenses.filter(e => filterDate(e.expenseDate || e.createdAt));
+    const fPayments = payments.filter(p => isSettledPaymentStatus(p.status) && filterDate(p.paymentDate || p.createdAt));
+    const fExpenses = expenses.filter(e => !(e.description || '').startsWith('Partner Commission Payout') && filterDate(e.expenseDate || e.createdAt));
+    const fPartnerPayouts = (partnerPayouts || []).filter(p =>
+      (p.status === 'Completed' || (p.status as string) === 'Paid') &&
+      filterDate(p.payoutDate || p.createdAt)
+    );
     const fProjects = projects.filter(p => filterDate(p.startDate || p.createdAt));
     const fTasks = tasks.filter(t => filterDate(t.createdAt));
-    const fInvoices = invoices.filter(i => filterDate(i.issueDate || i.createdAt));
+    const fInvoices = invoices.filter(i => isCollectibleInvoice(i) && filterDate(i.issueDate || i.createdAt));
 
-    const totalRev = fPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
-    const totalExp = fExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
+    const totalRev = fPayments.reduce((acc, p) => {
+      const cur = p.currency || invoices.find(inv => inv.id === p.invoiceId)?.currency || 'INR';
+      return acc + convertToBaseInr(p.amount || 0, cur, fxRates);
+    }, 0);
+    const directOpExp = fExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
+    const partnerPayoutExp = fPartnerPayouts.reduce((acc, p) => acc + (p.amount || 0), 0);
+    const totalExp = directOpExp + partnerPayoutExp;
     const netProf = totalRev - totalExp;
     const margin = totalRev > 0 ? Math.round((netProf / totalRev) * 100) : 0;
-    
+
     const wonCount = fLeads.filter(l => l.status === 'WON').length;
     const convRate = fLeads.length > 0 ? Math.round((wonCount / fLeads.length) * 100) : 0;
-    
+
     const pipeVal = fLeads
       .filter(l => ['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL SENT', 'NEGOTIATION'].includes(l.status))
       .reduce((acc, l) => acc + (l.estimatedDealValue || 0), 0);
-      
+
     const completedT = fTasks.filter(t => t.status === 'COMPLETED').length;
     const taskRate = fTasks.length > 0 ? Math.round((completedT / fTasks.length) * 100) : 0;
 
     const avgDealSize = wonCount > 0 ? Math.round(totalRev / wonCount) : (totalRev > 0 ? totalRev : 0);
     const outstandingInvoices = fInvoices
       .filter(i => i.status !== 'Paid')
-      .reduce((s, i) => s + ((i.total || 0) - (i.paidAmount || 0)), 0);
+      .reduce((s, i) => s + convertToBaseInr(Math.max(0, (i.total || 0) - (i.paidAmount || 0)), i.currency, fxRates), 0);
 
     return {
       fLeads,
       fPayments,
       fExpenses,
+      fPartnerPayouts,
       fProjects,
       fTasks,
       fInvoices,
       totalRev,
       totalExp,
+      partnerPayoutExp,
       netProf,
       margin,
       convRate,
@@ -113,7 +135,62 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
       avgDealSize,
       outstandingInvoices
     };
-  }, [leads, payments, expenses, projects, tasks, invoices, dateRange]);
+  }, [leads, payments, expenses, partnerPayouts, projects, tasks, invoices, dateRange, store.companySettings?.fxRates]);
+
+  // Build real 6-month trend sparkline SVG paths from historical data
+  const buildSparklinePath = (series: number[]) => {
+    const vals = series.length >= 2 ? series : [0, 0];
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const span = max - min || 1;
+    const stepX = 64 / Math.max(1, vals.length - 1);
+    return vals
+      .map((v, i) => {
+        const x = Math.round(i * stepX);
+        const y = Math.round(20 - ((v - min) / span) * 16);
+        return `${i === 0 ? 'M' : 'L'}${x},${y}`;
+      })
+      .join(' ');
+  };
+
+  const sparklines = useMemo(() => {
+    const now = new Date();
+    const monthsBack = [5, 4, 3, 2, 1, 0].map(offset => {
+      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    });
+    const fxRates = store.companySettings?.fxRates;
+
+    const winSeries = monthsBack.map(ym => {
+      const mLeads = leads.filter(l => (toLocalDateKey(l.createdAt) || '').startsWith(ym));
+      return mLeads.length > 0 ? Math.round((mLeads.filter(l => l.status === 'WON').length / mLeads.length) * 100) : 0;
+    });
+    const pipeSeries = monthsBack.map(ym =>
+      leads
+        .filter(l => l.status !== 'LOST' && (toLocalDateKey(l.createdAt) || '').startsWith(ym))
+        .reduce((s, l) => s + (l.estimatedDealValue || 0), 0)
+    );
+    const profitSeries = monthsBack.map(ym => {
+      const rev = payments
+        .filter(p => isSettledPaymentStatus(p.status) && (toLocalDateKey(p.paymentDate || p.createdAt) || '').startsWith(ym))
+        .reduce((s, p) => s + convertToBaseInr(p.amount || 0, p.currency, fxRates), 0);
+      const exp = expenses
+        .filter(e => !(e.description || '').startsWith('Partner Commission Payout') && (toLocalDateKey(e.expenseDate || e.createdAt) || '').startsWith(ym))
+        .reduce((s, e) => s + (e.amount || 0), 0);
+      return rev - exp;
+    });
+    const taskSeries = monthsBack.map(ym => {
+      const mt = tasks.filter(t => (toLocalDateKey(t.createdAt) || '').startsWith(ym));
+      return mt.length > 0 ? Math.round((mt.filter(t => t.status === 'COMPLETED').length / mt.length) * 100) : 0;
+    });
+
+    return {
+      winPath: buildSparklinePath(winSeries),
+      pipePath: buildSparklinePath(pipeSeries),
+      profitPath: buildSparklinePath(profitSeries),
+      taskPath: buildSparklinePath(taskSeries),
+    };
+  }, [leads, payments, expenses, tasks, store.companySettings?.fxRates]);
 
   // Clean Normalized Service Line Profitability
   const serviceLines = useMemo(() => {
@@ -144,8 +221,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
       map[srvName].projectCount += 1;
     });
 
-    // Populate direct costs from expenses assigned to a project
-    let unassignedOverhead = 0;
+    // Populate direct costs & partner payouts into overhead / projects
+    let unassignedOverhead = filteredData.partnerPayoutExp || 0;
     filteredData.fExpenses.forEach(exp => {
       if (exp.projectId) {
         const parentProject = filteredData.fProjects.find(p => p.id === exp.projectId);
@@ -275,18 +352,22 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <select
+        <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+          <CustomSelect
             value={dateRange}
-            onChange={(e) => setDateRange(e.target.value)}
-            className="bg-white border border-gray-200 text-xs font-semibold text-gray-800 rounded-xl px-3.5 py-2 outline-none shadow-xs cursor-pointer hover:border-gray-300"
-          >
-            <option value="This Month">This Month</option>
-            <option value={`This Quarter (Q${currentQuarter} ${currentYear})`}>This Quarter (Q{currentQuarter} {currentYear})</option>
-            <option value={`This Year (${currentYear})`}>This Year ({currentYear})</option>
-            <option value="All Time">All Time</option>
-          </select>
+            onChange={(val) => setDateRange(val)}
+            ariaLabel="Filter analytics date range"
+            className="w-full sm:w-auto min-w-[180px]"
+            triggerClassName="bg-white border-gray-200 text-xs font-semibold text-gray-800 px-3.5 py-2 shadow-sm hover:border-gray-300"
+            options={[
+              { value: 'This Month', label: 'This Month' },
+              { value: `This Quarter (Q${currentQuarter} ${currentYear})`, label: `This Quarter (Q${currentQuarter} ${currentYear})` },
+              { value: `This Year (${currentYear})`, label: `This Year (${currentYear})` },
+              { value: 'All Time', label: 'All Time' },
+            ]}
+          />
           <button
+            type="button"
             onClick={handleExportReport}
             className="px-3.5 py-2 rounded-xl bg-black text-white font-bold text-xs shadow-md hover:bg-gray-800 flex items-center gap-1.5 cursor-pointer transition-colors"
           >
@@ -303,15 +384,15 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
               <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Lead Conversion Rate</span>
               <span className="text-2xl font-black text-gray-900 mt-1 block tabular-nums">{filteredData.convRate}%</span>
               <span className="text-xs text-emerald-600 font-bold flex items-center gap-0.5 mt-1 tabular-nums">
-                <TrendingUp size={13} /> {filteredData.wonCount} Closed Deals
+                <TrendingUp size={13} /> {filteredData.wonCount} Closed Deals · Avg ₹{filteredData.avgDealSize.toLocaleString('en-IN')}
               </span>
             </div>
             <div className="flex flex-col items-end justify-between h-full">
               <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold shadow-xs">
                 <Target size={18} />
               </div>
-              <svg className="w-16 h-6 text-emerald-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
-                <path d="M0,20 Q16,18 32,10 T64,4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+              <svg aria-hidden="true" className="w-16 h-6 text-emerald-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
+                <path d={sparklines.winPath} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           </div>
@@ -322,14 +403,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
             <div>
               <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Active Pipeline Value</span>
               <span className="text-2xl font-black text-indigo-600 mt-1 block tabular-nums">₹{filteredData.pipeVal.toLocaleString('en-IN')}</span>
-              <span className="text-xs text-indigo-700 font-bold mt-1 block">In proposal & negotiation</span>
+              <span className="text-xs text-indigo-700 font-bold mt-1 block">Outstanding Inv: ₹{filteredData.outstandingInvoices.toLocaleString('en-IN')}</span>
             </div>
             <div className="flex flex-col items-end justify-between h-full">
               <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shadow-xs">
                 <Zap size={18} />
               </div>
-              <svg className="w-16 h-6 text-indigo-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
-                <path d="M0,22 Q20,16 38,12 T64,2" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+              <svg aria-hidden="true" className="w-16 h-6 text-indigo-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
+                <path d={sparklines.pipePath} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           </div>
@@ -346,8 +427,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
               <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold shadow-xs">
                 <IndianRupee size={18} />
               </div>
-              <svg className="w-16 h-6 text-emerald-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
-                <path d="M0,18 Q18,22 36,12 T64,3" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+              <svg aria-hidden="true" className="w-16 h-6 text-emerald-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
+                <path d={sparklines.profitPath} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           </div>
@@ -364,8 +445,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ store, onNavigate 
               <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center font-bold shadow-xs">
                 <CheckCircle2 size={18} />
               </div>
-              <svg className="w-16 h-6 text-purple-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
-                <path d="M0,16 Q20,10 40,8 T64,2" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+              <svg aria-hidden="true" className="w-16 h-6 text-purple-500/70 mt-2 overflow-visible" viewBox="0 0 64 24">
+                <path d={sparklines.taskPath} fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
           </div>

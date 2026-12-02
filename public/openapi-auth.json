@@ -2,13 +2,17 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AGX CRM Cloud AI API",
-    "description": "24/7 Cloud API for managing AGX CRM leads, clients, projects, tasks, calendar events, finance, issues, vault, and partners directly through conversational AI on ChatGPT, Claude, and Gemini.",
-    "version": "1.0.0"
+    "description": "Authenticated 24/7 Cloud & Local MCP API for managing AGX CRM leads, clients, projects, milestones, tasks, calendar events, GST invoices, ledger payments, expenses, QA issues, and partner commissions/payouts.",
+    "version": "2.0.0"
   },
   "servers": [
     {
       "url": "https://agxperience.netlify.app",
       "description": "Production Netlify Cloud Server (24/7 Available)"
+    },
+    {
+      "url": "http://localhost:3333",
+      "description": "Local HTTP MCP Bridge Server (Port 3333)"
     }
   ],
   "components": {
@@ -16,64 +20,42 @@
     "securitySchemes": {
       "BearerAuth": {
         "type": "http",
-        "scheme": "bearer"
+        "scheme": "bearer",
+        "description": "API_AUTH_TOKEN configured in server environment"
       }
     }
   },
   "security": [
     {
       "BearerAuth": []
-    },
-    {}
+    }
   ],
   "paths": {
     "/api/tools/get_daily_briefing": {
       "post": {
-        "summary": "10-second morning briefing on urgent tasks, follow-ups, and receivables",
+        "summary": "10-second executive briefing on urgent tasks, follow-ups, calendar events, and overdue receivables",
         "operationId": "getDailyBriefing",
         "requestBody": {
           "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
+          "content": { "application/json": { "schema": { "type": "object", "properties": {} } } }
         },
-        "responses": {
-          "200": {
-            "description": "Daily briefing summary"
-          }
-        }
+        "responses": { "200": { "description": "Daily briefing summary" } }
       }
     },
     "/api/tools/get_financial_summary": {
       "post": {
-        "summary": "Total invoiced, collected revenue, outstanding balances, and margin",
+        "summary": "Ledger-verified invoiced revenue, settled payments, expenses, partner payouts, and net margin",
         "operationId": "getFinancialSummary",
         "requestBody": {
           "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {}
-              }
-            }
-          }
+          "content": { "application/json": { "schema": { "type": "object", "properties": {} } } }
         },
-        "responses": {
-          "200": {
-            "description": "Financial summary report"
-          }
-        }
+        "responses": { "200": { "description": "Financial summary report" } }
       }
     },
     "/api/tools/search_leads": {
       "post": {
-        "summary": "Search leads by name, company, email, phone, or status",
+        "summary": "Search leads by name, company, email, phone, or pipeline status",
         "operationId": "searchLeads",
         "requestBody": {
           "required": false,
@@ -82,37 +64,20 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "query": {
-                    "type": "string",
-                    "description": "Search term across name, company, email, or phone"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "NEW, CONTACTED, QUALIFIED, PROPOSAL SENT, NEGOTIATION, WON, LOST"
-                  },
-                  "priority": {
-                    "type": "string",
-                    "description": "Low, Medium, High, Urgent"
-                  },
-                  "limit": {
-                    "type": "number",
-                    "description": "Max results to return"
-                  }
+                  "query": { "type": "string" },
+                  "status": { "type": "string", "enum": ["NEW", "CONTACTED", "QUALIFIED", "PROPOSAL SENT", "NEGOTIATION", "WON", "LOST"] },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "List of matching leads"
-          }
-        }
+        "responses": { "200": { "description": "Matching leads list" } }
       }
     },
     "/api/tools/create_lead": {
       "post": {
-        "summary": "Create a new prospect/lead in AGX CRM with contact details and deal value",
+        "summary": "Create a new sales lead in the CRM pipeline",
         "operationId": "createLead",
         "requestBody": {
           "required": true,
@@ -120,68 +85,28 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "name"
-                ],
+                "required": ["name"],
                 "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "Contact person full name"
-                  },
-                  "company": {
-                    "type": "string",
-                    "description": "Company name"
-                  },
-                  "phone": {
-                    "type": "string",
-                    "description": "Phone number"
-                  },
-                  "email": {
-                    "type": "string",
-                    "description": "Email address"
-                  },
-                  "location": {
-                    "type": "string",
-                    "description": "City or country"
-                  },
-                  "interested_service": {
-                    "type": "string",
-                    "description": "Service interest (e.g. AI Automation, Web App)"
-                  },
-                  "estimated_deal_value": {
-                    "description": "Estimated commercial deal value in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "priority": {
-                    "type": "string",
-                    "description": "Low, Medium, High, Urgent"
-                  },
-                  "notes": {
-                    "type": "string",
-                    "description": "Initial conversation summary"
-                  }
+                  "name": { "type": "string" },
+                  "company": { "type": "string" },
+                  "email": { "type": "string" },
+                  "phone": { "type": "string" },
+                  "interested_service": { "type": "string" },
+                  "estimated_deal_value": { "type": "number" },
+                  "source": { "type": "string" },
+                  "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Urgent"] },
+                  "notes": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Created lead details"
-          }
-        }
+        "responses": { "200": { "description": "Created lead record" } }
       }
     },
     "/api/tools/update_lead": {
       "post": {
-        "summary": "Move deal across pipeline stages (NEW -> QUALIFIED -> WON) and set follow-ups",
+        "summary": "Update a lead status, estimated deal value, follow-up date, or assignee",
         "operationId": "updateLead",
         "requestBody": {
           "required": true,
@@ -190,55 +115,25 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "id": {
-                    "type": "string",
-                    "description": "Lead UUID"
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "Lead contact or company name"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "NEW, CONTACTED, QUALIFIED, PROPOSAL SENT, NEGOTIATION, WON, LOST"
-                  },
-                  "estimated_deal_value": {
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "priority": {
-                    "type": "string",
-                    "description": "Low, Medium, High, Urgent"
-                  },
-                  "next_follow_up": {
-                    "type": "string",
-                    "description": "ISO date for next scheduled follow-up"
-                  },
-                  "notes": {
-                    "type": "string",
-                    "description": "Status update notes"
-                  }
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "status": { "type": "string", "enum": ["NEW", "CONTACTED", "QUALIFIED", "PROPOSAL SENT", "NEGOTIATION", "WON", "LOST"] },
+                  "estimated_deal_value": { "type": "number" },
+                  "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Urgent"] },
+                  "next_follow_up": { "type": "string" },
+                  "assigned_to": { "type": "string" },
+                  "notes": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Updated lead details"
-          }
-        }
+        "responses": { "200": { "description": "Updated lead record" } }
       }
     },
     "/api/tools/log_lead_activity": {
       "post": {
-        "summary": "Log a call, WhatsApp message, meeting summary, or note for a lead",
+        "summary": "Log a call, WhatsApp, email, meeting, or note against a lead",
         "operationId": "logLeadActivity",
         "requestBody": {
           "required": true,
@@ -246,43 +141,25 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "notes"
-                ],
+                "required": ["activity_type", "notes"],
                 "properties": {
-                  "lead_id": {
-                    "type": "string"
-                  },
-                  "lead_name": {
-                    "type": "string"
-                  },
-                  "activity_type": {
-                    "type": "string",
-                    "description": "Call, WhatsApp, Email, Meeting, Note, Status Change"
-                  },
-                  "notes": {
-                    "type": "string",
-                    "description": "Conversation summary"
-                  },
-                  "set_next_follow_up": {
-                    "type": "string",
-                    "description": "Optional ISO date for next touchpoint"
-                  }
+                  "lead_id": { "type": "string" },
+                  "lead_name": { "type": "string" },
+                  "user_name": { "type": "string" },
+                  "activity_type": { "type": "string", "enum": ["Call", "WhatsApp", "Email", "Meeting", "Note"] },
+                  "notes": { "type": "string" },
+                  "set_next_follow_up": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Activity logged confirmation"
-          }
-        }
+        "responses": { "200": { "description": "Logged lead activity" } }
       }
     },
     "/api/tools/convert_lead_to_client": {
       "post": {
-        "summary": "Deal Won pipeline: convert lead to client, start project, and assign onboarding tasks",
+        "summary": "Atomically convert a WON lead into Client, Project, Milestones, Starter Tasks & Partner Referral",
         "operationId": "convertLeadToClient",
         "requestBody": {
           "required": true,
@@ -291,47 +168,25 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "lead_id": {
-                    "type": "string"
-                  },
-                  "lead_name": {
-                    "type": "string",
-                    "description": "Lead name to convert"
-                  },
-                  "project_name": {
-                    "type": "string",
-                    "description": "Project title"
-                  },
-                  "project_value": {
-                    "description": "Total project commercial value in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "service_type": {
-                    "type": "string",
-                    "description": "Custom AI Agent, Automation, etc."
-                  }
+                  "lead_id": { "type": "string" },
+                  "lead_name": { "type": "string" },
+                  "company": { "type": "string" },
+                  "project_name": { "type": "string" },
+                  "service_type": { "type": "string" },
+                  "project_manager": { "type": "string" },
+                  "project_value": { "type": "number" },
+                  "milestone_split": { "type": "string", "enum": ["50/50", "40/30/30", "30/70", "100"] }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Won deal conversion report"
-          }
-        }
+        "responses": { "200": { "description": "Atomic onboarding result" } }
       }
     },
     "/api/tools/search_clients": {
       "post": {
-        "summary": "Search client accounts, lifetime revenue, and contacts",
+        "summary": "Search clients by name, company, email, phone, or status",
         "operationId": "searchClients",
         "requestBody": {
           "required": false,
@@ -340,32 +195,20 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "query": {
-                    "type": "string",
-                    "description": "Client name or company"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Active, Inactive, On Hold"
-                  },
-                  "limit": {
-                    "type": "number"
-                  }
+                  "query": { "type": "string" },
+                  "status": { "type": "string", "enum": ["Active", "Inactive", "On Hold"] },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "List of clients"
-          }
-        }
+        "responses": { "200": { "description": "Matching clients" } }
       }
     },
     "/api/tools/create_client": {
       "post": {
-        "summary": "Create a new client profile",
+        "summary": "Create a new active client profile",
         "operationId": "createClient",
         "requestBody": {
           "required": true,
@@ -373,58 +216,26 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "name",
-                  "company"
-                ],
+                "required": ["name", "company"],
                 "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "Client contact person"
-                  },
-                  "company": {
-                    "type": "string",
-                    "description": "Business/Company legal name"
-                  },
-                  "phone": {
-                    "type": "string"
-                  },
-                  "email": {
-                    "type": "string"
-                  },
-                  "address": {
-                    "type": "string"
-                  },
-                  "gst_tax_id": {
-                    "type": "string",
-                    "description": "GSTIN or Tax ID"
-                  },
-                  "total_value": {
-                    "description": "Initial account value (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  }
+                  "name": { "type": "string" },
+                  "company": { "type": "string" },
+                  "email": { "type": "string" },
+                  "phone": { "type": "string" },
+                  "industry": { "type": "string" },
+                  "total_value": { "type": "number" },
+                  "notes": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Created client details"
-          }
-        }
+        "responses": { "200": { "description": "Created client" } }
       }
     },
     "/api/tools/update_client": {
       "post": {
-        "summary": "Update client profile details, address, tax ID, phone, or status",
+        "summary": "Update client contact details, status, or notes",
         "operationId": "updateClient",
         "requestBody": {
           "required": true,
@@ -433,50 +244,24 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "Client contact or company name to search"
-                  },
-                  "company": {
-                    "type": "string"
-                  },
-                  "phone": {
-                    "type": "string"
-                  },
-                  "email": {
-                    "type": "string"
-                  },
-                  "address": {
-                    "type": "string"
-                  },
-                  "gst_tax_id": {
-                    "type": "string"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Active, Inactive, On Hold"
-                  },
-                  "notes": {
-                    "type": "string"
-                  }
+                  "id": { "type": "string" },
+                  "company": { "type": "string" },
+                  "name": { "type": "string" },
+                  "email": { "type": "string" },
+                  "phone": { "type": "string" },
+                  "status": { "type": "string", "enum": ["Active", "Inactive", "On Hold"] },
+                  "notes": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Updated client details"
-          }
-        }
+        "responses": { "200": { "description": "Updated client" } }
       }
     },
     "/api/tools/list_projects": {
       "post": {
-        "summary": "List and filter projects by status, manager, or client",
+        "summary": "List delivery projects by status, client company, or project manager",
         "operationId": "listProjects",
         "requestBody": {
           "required": false,
@@ -485,31 +270,21 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "status": {
-                    "type": "string",
-                    "description": "PLANNING, IN PROGRESS, TESTING, CLIENT REVIEW, COMPLETED"
-                  },
-                  "client_name": {
-                    "type": "string"
-                  },
-                  "project_manager": {
-                    "type": "string"
-                  }
+                  "status": { "type": "string" },
+                  "client_name": { "type": "string" },
+                  "project_manager": { "type": "string" },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "List of projects"
-          }
-        }
+        "responses": { "200": { "description": "Project list" } }
       }
     },
     "/api/tools/create_project": {
       "post": {
-        "summary": "Create a new client project with budget and deadline",
+        "summary": "Create a new client delivery project",
         "operationId": "createProject",
         "requestBody": {
           "required": true,
@@ -517,58 +292,28 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "name"
-                ],
+                "required": ["name", "client_name"],
                 "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "Project title"
-                  },
-                  "client_name": {
-                    "type": "string",
-                    "description": "Client name"
-                  },
-                  "service_type": {
-                    "type": "string",
-                    "description": "Custom AI Agent, Automation, etc."
-                  },
-                  "project_value": {
-                    "description": "Total value in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "due_date": {
-                    "type": "string",
-                    "description": "Due date (YYYY-MM-DD)"
-                  },
-                  "project_manager": {
-                    "type": "string"
-                  },
-                  "description": {
-                    "type": "string"
-                  }
+                  "name": { "type": "string" },
+                  "client_name": { "type": "string" },
+                  "client_id": { "type": "string" },
+                  "service_type": { "type": "string" },
+                  "project_manager": { "type": "string" },
+                  "due_date": { "type": "string" },
+                  "project_value": { "type": "number" },
+                  "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Urgent"] },
+                  "description": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Created project details"
-          }
-        }
+        "responses": { "200": { "description": "Created project" } }
       }
     },
     "/api/tools/update_project": {
       "post": {
-        "summary": "Update project progress %, status, delivery date, or PM",
+        "summary": "Update project status, completion progress, due date, or description",
         "operationId": "updateProject",
         "requestBody": {
           "required": true,
@@ -577,43 +322,24 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "Project title"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "PLANNING, IN PROGRESS, TESTING, CLIENT REVIEW, COMPLETED"
-                  },
-                  "progress": {
-                    "type": "number",
-                    "description": "Completion % (0 to 100)"
-                  },
-                  "due_date": {
-                    "type": "string"
-                  },
-                  "project_manager": {
-                    "type": "string"
-                  }
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "status": { "type": "string" },
+                  "progress": { "type": "number" },
+                  "due_date": { "type": "string" },
+                  "description": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Updated project details"
-          }
-        }
+        "responses": { "200": { "description": "Updated project" } }
       }
     },
-    "/api/tools/manage_milestones": {
+    "/api/tools/update_milestone": {
       "post": {
-        "summary": "Create or update project milestones with target deadlines and amounts",
-        "operationId": "manageMilestones",
+        "summary": "Update a project milestone status, progress percentage, amount, or due date",
+        "operationId": "updateMilestone",
         "requestBody": {
           "required": true,
           "content": {
@@ -621,60 +347,24 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "create or update (default create)"
-                  },
-                  "project_name": {
-                    "type": "string",
-                    "description": "Project name"
-                  },
-                  "title": {
-                    "type": "string",
-                    "description": "Milestone title"
-                  },
-                  "amount": {
-                    "description": "Commercial amount in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "due_date": {
-                    "type": "string",
-                    "description": "Due date (YYYY-MM-DD)"
-                  },
-                  "progress": {
-                    "type": "number",
-                    "description": "Milestone progress % (0 to 100)"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Pending, In Progress, Completed"
-                  },
-                  "is_invoiced": {
-                    "type": "boolean",
-                    "description": "Whether milestone has been billed"
-                  }
+                  "id": { "type": "string" },
+                  "title": { "type": "string" },
+                  "status": { "type": "string", "enum": ["Pending", "In Progress", "Completed"] },
+                  "progress": { "type": "number" },
+                  "due_date": { "type": "string" },
+                  "amount": { "type": "number" },
+                  "is_invoiced": { "type": "boolean" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Milestone details"
-          }
-        }
+        "responses": { "200": { "description": "Updated milestone" } }
       }
     },
     "/api/tools/get_tasks": {
       "post": {
-        "summary": "Get tasks filtered by status, priority, due today, or assignee",
+        "summary": "List tasks filtered by status, priority, assignee, or due today",
         "operationId": "getTasks",
         "requestBody": {
           "required": false,
@@ -683,35 +373,22 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "status": {
-                    "type": "string",
-                    "description": "TO DO, IN PROGRESS, IN REVIEW, COMPLETED, BLOCKED"
-                  },
-                  "priority": {
-                    "type": "string",
-                    "description": "Low, Medium, High, Urgent"
-                  },
-                  "assigned_to": {
-                    "type": "string"
-                  },
-                  "due_today": {
-                    "type": "boolean"
-                  }
+                  "status": { "type": "string", "enum": ["TO DO", "IN PROGRESS", "IN REVIEW", "COMPLETED", "BLOCKED"] },
+                  "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Urgent"] },
+                  "assigned_to": { "type": "string" },
+                  "due_today": { "type": "boolean" },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "List of tasks"
-          }
-        }
+        "responses": { "200": { "description": "Tasks list" } }
       }
     },
     "/api/tools/create_task": {
       "post": {
-        "summary": "Create a new task linked to project, client, or lead",
+        "summary": "Create a new task assigned to a team member",
         "operationId": "createTask",
         "requestBody": {
           "required": true,
@@ -719,46 +396,26 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "title"
-                ],
+                "required": ["title"],
                 "properties": {
-                  "title": {
-                    "type": "string",
-                    "description": "Task title"
-                  },
-                  "description": {
-                    "type": "string"
-                  },
-                  "project_name": {
-                    "type": "string"
-                  },
-                  "assigned_to": {
-                    "type": "string"
-                  },
-                  "priority": {
-                    "type": "string",
-                    "description": "Low, Medium, High, Urgent"
-                  },
-                  "due_date": {
-                    "type": "string",
-                    "description": "Due date (YYYY-MM-DD)"
-                  }
+                  "title": { "type": "string" },
+                  "description": { "type": "string" },
+                  "assigned_to": { "type": "string" },
+                  "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Urgent"] },
+                  "due_date": { "type": "string" },
+                  "project_name": { "type": "string" },
+                  "client_name": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Created task details"
-          }
-        }
+        "responses": { "200": { "description": "Created task" } }
       }
     },
     "/api/tools/update_task": {
       "post": {
-        "summary": "Update task status, mark completed, or log actual hours",
+        "summary": "Update task status, assignee, due date, or logged hours",
         "operationId": "updateTask",
         "requestBody": {
           "required": true,
@@ -767,39 +424,24 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "title": {
-                    "type": "string",
-                    "description": "Task title to match"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "TO DO, IN PROGRESS, IN REVIEW, COMPLETED, BLOCKED"
-                  },
-                  "actual_hours": {
-                    "type": "number"
-                  },
-                  "assigned_to": {
-                    "type": "string"
-                  }
+                  "id": { "type": "string" },
+                  "title": { "type": "string" },
+                  "status": { "type": "string", "enum": ["TO DO", "IN PROGRESS", "IN REVIEW", "COMPLETED", "BLOCKED"] },
+                  "assigned_to": { "type": "string" },
+                  "due_date": { "type": "string" },
+                  "actual_hours": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Updated task details"
-          }
-        }
+        "responses": { "200": { "description": "Updated task" } }
       }
     },
-    "/api/tools/manage_invoices": {
+    "/api/tools/list_invoices": {
       "post": {
-        "summary": "Create milestone invoices, list existing invoices, or chase overdue collections",
-        "operationId": "manageInvoices",
+        "summary": "List invoices filtered by status or client company",
+        "operationId": "listInvoices",
         "requestBody": {
           "required": false,
           "content": {
@@ -807,101 +449,49 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "create, list, or get_overdue (default create if amount provided, else list)"
-                  },
-                  "client_name": {
-                    "type": "string",
-                    "description": "Client name"
-                  },
-                  "amount": {
-                    "description": "Invoice subtotal amount in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "due_days": {
-                    "type": "number",
-                    "description": "Days until due (default 14)"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Filter by Draft, Sent, Paid, Partially Paid, Overdue"
-                  },
-                  "notes": {
-                    "type": "string"
-                  }
+                  "status": { "type": "string", "enum": ["Draft", "Sent", "Paid", "Partially Paid", "Overdue"] },
+                  "client_name": { "type": "string" },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Invoice report or created invoice details"
-          }
-        }
+        "responses": { "200": { "description": "Invoices list" } }
       }
     },
-    "/api/tools/manage_quotations": {
+    "/api/tools/create_invoice": {
       "post": {
-        "summary": "Generate proposals with 18% GST calculation or list existing quotations",
-        "operationId": "manageQuotations",
+        "summary": "Create a GST-compliant invoice for a client or project",
+        "operationId": "createInvoice",
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["client_name"],
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "create or list (default create if amount provided, else list)"
-                  },
-                  "client_name": {
-                    "type": "string",
-                    "description": "Client or Lead name"
-                  },
-                  "amount": {
-                    "description": "Quotation subtotal amount in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "valid_days": {
-                    "type": "number",
-                    "description": "Quotation validity in days"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Filter by Draft, Sent, Accepted, Declined"
-                  }
+                  "client_name": { "type": "string" },
+                  "client_id": { "type": "string" },
+                  "project_id": { "type": "string" },
+                  "project_name": { "type": "string" },
+                  "service_description": { "type": "string" },
+                  "amount": { "type": "number" },
+                  "due_days": { "type": "number" },
+                  "is_gst": { "type": "boolean" },
+                  "notes": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Quotation details or list of quotations"
-          }
-        }
+        "responses": { "200": { "description": "Created invoice" } }
       }
     },
     "/api/tools/record_payment": {
       "post": {
-        "summary": "Record received payment, mark invoice paid, and update client balance",
+        "summary": "Record a payment in the MySQL payments ledger and atomically reconcile invoice, project, client & partner balances",
         "operationId": "recordPayment",
         "requestBody": {
           "required": true,
@@ -909,54 +499,80 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "amount"
-                ],
+                "required": ["amount"],
                 "properties": {
-                  "invoice_number": {
-                    "type": "string",
-                    "description": "Invoice number (e.g. INV-2026-0001)"
-                  },
-                  "client_name": {
-                    "type": "string"
-                  },
-                  "amount": {
-                    "description": "Amount received in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "payment_method": {
-                    "type": "string",
-                    "description": "UPI, Bank Transfer, Stripe, Wire"
-                  },
-                  "transaction_id": {
-                    "type": "string"
-                  },
-                  "notes": {
-                    "type": "string"
-                  }
+                  "invoice_number": { "type": "string" },
+                  "invoice_id": { "type": "string" },
+                  "amount": { "type": "number" },
+                  "payment_method": { "type": "string", "enum": ["Bank Transfer", "UPI", "Stripe", "PayPal", "Wire"] },
+                  "transaction_id": { "type": "string" },
+                  "notes": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Payment receipt confirmation"
-          }
-        }
+        "responses": { "200": { "description": "Payment ledger confirmation" } }
       }
     },
-    "/api/tools/manage_issues": {
+    "/api/tools/create_quotation": {
       "post": {
-        "summary": "Create bug/QA tickets, list issues, or mark tickets resolved with technical notes",
-        "operationId": "manageIssues",
+        "summary": "Create a GST-compliant sales quotation for a lead or client",
+        "operationId": "createQuotation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client_name": { "type": "string" },
+                  "lead_name": { "type": "string" },
+                  "lead_id": { "type": "string" },
+                  "client_id": { "type": "string" },
+                  "service_description": { "type": "string" },
+                  "amount": { "type": "number" },
+                  "valid_days": { "type": "number" },
+                  "is_gst": { "type": "boolean" },
+                  "notes": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created quotation" } }
+      }
+    },
+    "/api/tools/record_expense": {
+      "post": {
+        "summary": "Record an operating expense against an approved business category",
+        "operationId": "recordExpense",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["amount"],
+                "properties": {
+                  "amount": { "type": "number" },
+                  "category": { "type": "string" },
+                  "description": { "type": "string" },
+                  "vendor": { "type": "string" },
+                  "expense_date": { "type": "string" },
+                  "payment_method": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Recorded expense" } }
+      }
+    },
+    "/api/tools/list_issues": {
+      "post": {
+        "summary": "List client QA portal issue tickets",
+        "operationId": "listIssues",
         "requestBody": {
           "required": false,
           "content": {
@@ -964,53 +580,124 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "create, list, or resolve"
-                  },
-                  "title": {
-                    "type": "string",
-                    "description": "Issue summary"
-                  },
-                  "description": {
-                    "type": "string",
-                    "description": "Detailed bug reproduction steps"
-                  },
-                  "project_name": {
-                    "type": "string"
-                  },
-                  "ticket_number": {
-                    "type": "string",
-                    "description": "Ticket code (e.g. ISSUE-2026-001)"
-                  },
-                  "resolution_notes": {
-                    "type": "string",
-                    "description": "Technical fix explanation"
-                  },
-                  "priority": {
-                    "type": "string",
-                    "description": "Low, Medium, High, Critical"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "REPORTED, IN REVIEW, IN PROGRESS, RESOLVED, CLOSED"
-                  }
+                  "status": { "type": "string", "enum": ["REPORTED", "IN REVIEW", "IN PROGRESS", "RESOLVED", "CLOSED"] },
+                  "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
+                  "project_name": { "type": "string" },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Issue ticket details or list"
-          }
-        }
+        "responses": { "200": { "description": "Issue list" } }
       }
     },
-    "/api/tools/manage_expenses": {
+    "/api/tools/resolve_issue": {
       "post": {
-        "summary": "Record company expenses, SaaS tools, cloud infrastructure, or list expenses",
-        "operationId": "manageExpenses",
+        "summary": "Resolve or update a QA issue ticket by ticket number or ID",
+        "operationId": "resolveIssue",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ticket_number": { "type": "string" },
+                  "issue_id": { "type": "string" },
+                  "status": { "type": "string", "enum": ["IN REVIEW", "IN PROGRESS", "RESOLVED", "CLOSED"] },
+                  "resolution_notes": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated issue ticket" } }
+      }
+    },
+    "/api/tools/calculate_partner_commissions": {
+      "post": {
+        "summary": "Calculate partner commission earned, paid vs reserved payouts, and withdrawable balance",
+        "operationId": "calculatePartnerCommissions",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partner_code": { "type": "string" },
+                  "partner_name": { "type": "string" },
+                  "partner_id": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Partner commission summary" } }
+      }
+    },
+    "/api/tools/create_partner_referral": {
+      "post": {
+        "summary": "Create a new prospect referral linked to a Growth Partner",
+        "operationId": "createPartnerReferral",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["client_name"],
+                "properties": {
+                  "partner_id": { "type": "string" },
+                  "partner_name": { "type": "string" },
+                  "referral_code": { "type": "string" },
+                  "client_name": { "type": "string" },
+                  "client_email": { "type": "string" },
+                  "client_phone": { "type": "string" },
+                  "company": { "type": "string" },
+                  "deal_value": { "type": "number" },
+                  "notes": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created partner referral" } }
+      }
+    },
+    "/api/tools/record_partner_payout": {
+      "post": {
+        "summary": "Record a partner payout transactionally with 5% TDS, PAN validation & balance lock",
+        "operationId": "recordPartnerPayout",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["amount"],
+                "properties": {
+                  "partner_code": { "type": "string" },
+                  "partner_id": { "type": "string" },
+                  "amount": { "type": "number" },
+                  "pan_tax_id": { "type": "string" },
+                  "payment_method": { "type": "string" },
+                  "transaction_ref": { "type": "string" },
+                  "status": { "type": "string", "enum": ["Completed", "Pending"] },
+                  "notes": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Recorded partner payout voucher" } }
+      }
+    },
+    "/api/tools/get_upcoming_events": {
+      "post": {
+        "summary": "List upcoming meetings, client follow-ups, and calendar deadlines",
+        "operationId": "getUpcomingEvents",
         "requestBody": {
           "required": false,
           "content": {
@@ -1018,286 +705,43 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "record or list"
-                  },
-                  "amount": {
-                    "description": "Amount spent in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "description": {
-                    "type": "string"
-                  },
-                  "category": {
-                    "type": "string",
-                    "description": "Developer Cost, SaaS Tools, Infrastructure/Cloud, Marketing/Ads, Office, Other"
-                  },
-                  "vendor": {
-                    "type": "string",
-                    "description": "Vendor name (e.g. OpenAI, AWS, Google)"
-                  }
+                  "days_ahead": { "type": "number" },
+                  "event_type": { "type": "string" },
+                  "limit": { "type": "number" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Expense record or list"
-          }
-        }
+        "responses": { "200": { "description": "Upcoming calendar events" } }
       }
     },
-    "/api/tools/manage_vault": {
+    "/api/tools/schedule_event": {
       "post": {
-        "summary": "Look up client staging credentials or securely save new platform credentials in vault",
-        "operationId": "manageVault",
+        "summary": "Schedule a new meeting or deadline event in the CRM calendar",
+        "operationId": "scheduleEvent",
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["title", "start_time"],
                 "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "query or store (default query if reading, store if saving password/api_key)"
-                  },
-                  "platform_or_client": {
-                    "type": "string",
-                    "description": "Service or client name to look up"
-                  },
-                  "platform_name": {
-                    "type": "string",
-                    "description": "Service name to store (e.g. MySQL, AWS)"
-                  },
-                  "username": {
-                    "type": "string"
-                  },
-                  "password": {
-                    "type": "string"
-                  },
-                  "api_key": {
-                    "type": "string"
-                  },
-                  "environment": {
-                    "type": "string",
-                    "description": "Production, Staging, Sandbox"
-                  }
+                  "title": { "type": "string" },
+                  "event_type": { "type": "string" },
+                  "start_time": { "type": "string" },
+                  "end_time": { "type": "string" },
+                  "meeting_url": { "type": "string" },
+                  "description": { "type": "string" },
+                  "assigned_to": { "type": "string" },
+                  "client_name": { "type": "string" }
                 }
               }
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Vault credential details"
-          }
-        }
-      }
-    },
-    "/api/tools/manage_agreements": {
-      "post": {
-        "summary": "Generate standardized NDAs, MSAs, and SOWs or list existing signed contracts",
-        "operationId": "manageAgreements",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "generate or list"
-                  },
-                  "party_name": {
-                    "type": "string",
-                    "description": "Client company name"
-                  },
-                  "contract_type": {
-                    "type": "string",
-                    "description": "Mutual NDA, Master Service Agreement, Statement of Work, Retainer"
-                  },
-                  "commercial_terms": {
-                    "type": "string"
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Draft, Sent, Signed, Expired"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Generated agreement contract or list"
-          }
-        }
-      }
-    },
-    "/api/tools/manage_partners": {
-      "post": {
-        "summary": "Register affiliate partners, attribute client referrals, calculate commissions, or log payouts",
-        "operationId": "managePartners",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "register, referral, commissions, or payout"
-                  },
-                  "name": {
-                    "type": "string",
-                    "description": "Partner agency/contact name"
-                  },
-                  "partner_code": {
-                    "type": "string",
-                    "description": "Referral code"
-                  },
-                  "client_name": {
-                    "type": "string",
-                    "description": "Referred client name"
-                  },
-                  "deal_value": {
-                    "description": "Deal commercial value in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "amount": {
-                    "description": "Payout amount in INR (Accepts number or currency string e.g. 200000 or \"₹2,00,000\")",
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Partner program details"
-          }
-        }
-      }
-    },
-    "/api/tools/manage_calendar": {
-      "post": {
-        "summary": "Fetch upcoming meetings, schedule client appointments, or process meeting transcripts",
-        "operationId": "manageCalendar",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "get_events, schedule, or transcript"
-                  },
-                  "days_ahead": {
-                    "type": "number",
-                    "description": "Days forward to check meetings"
-                  },
-                  "title": {
-                    "type": "string",
-                    "description": "Meeting subject"
-                  },
-                  "start_time": {
-                    "type": "string",
-                    "description": "Meeting datetime"
-                  },
-                  "client_name": {
-                    "type": "string"
-                  },
-                  "transcript_or_notes": {
-                    "type": "string",
-                    "description": "Raw meeting transcript to auto-file"
-                  },
-                  "action_items": {
-                    "type": "string",
-                    "description": "Agreed next steps"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Calendar schedule or parsed transcript summary"
-          }
-        }
-      }
-    },
-    "/api/tools/manage_team": {
-      "post": {
-        "summary": "Broadcast team dashboard notifications, inspect team workload capacity, or query audit logs",
-        "operationId": "manageTeam",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "action": {
-                    "type": "string",
-                    "description": "notify, workload, or audit (default notify if title/message provided)"
-                  },
-                  "title": {
-                    "type": "string",
-                    "description": "Notification title"
-                  },
-                  "message": {
-                    "type": "string",
-                    "description": "Notification body"
-                  },
-                  "notification_type": {
-                    "type": "string",
-                    "description": "info, warning, success, urgent"
-                  },
-                  "user_name": {
-                    "type": "string",
-                    "description": "Filter audit logs by user"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Team notification, workload summary, or audit trail"
-          }
-        }
+        "responses": { "200": { "description": "Scheduled calendar event" } }
       }
     }
   }

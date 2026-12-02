@@ -1,8 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { X, Plus, Trash2, IndianRupee, Shield, FileText, CheckCircle2, AlertCircle, Building, UserCheck } from 'lucide-react';
-import { Quotation, QuotationItem, QuotationStatus, GstType, Client, Lead, Project } from '../../types/crm';
+import { Quotation, QuotationItem, QuotationStatus, GstType, Client, Lead, Project, Currency } from '../../types/crm';
+import { getCurrencySymbol, getTodayLocalKey } from '../../lib/crmHelpers';
 import { toast } from '../../lib/toastStore';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+
+const DEFAULT_QUOTATION_TERMS =
+  `1. Pricing & Scope: Valid for 14 calendar days from the issue date.\n` +
+  `2. Payment Schedule: 50% milestone advance upon project kickoff, 50% upon final acceptance & handover.\n` +
+  `3. Turnaround Timeline: Work commences within 2 business days following access provisioning.\n` +
+  `4. Tax Invoicing: Upon formal quote acceptance, a statutory Tax Invoice will be generated under SAC 998313.`;
 
 export interface QuotationModalProps {
   isOpen: boolean;
@@ -42,8 +52,11 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   
   const [quotationNumber, setQuotationNumber] = useState('');
+  const [currency, setCurrency] = useState<Currency>('INR');
   const [clientName, setClientName] = useState('');
   const [leadName, setLeadName] = useState('');
+  const [clientEmail, setClientEmail] = useState('');
+  const [clientAddress, setClientAddress] = useState('');
   const [clientGstin, setClientGstin] = useState('');
   const [projectName, setProjectName] = useState('');
 
@@ -65,12 +78,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
   // Terms & Notes
   const [notes, setNotes] = useState('');
-  const [termsConditions, setTermsConditions] = useState(
-    `1. Pricing & Scope: Valid for 14 calendar days from the issue date.\n` +
-    `2. Payment Schedule: 50% milestone advance upon project kickoff, 50% upon final acceptance & handover.\n` +
-    `3. Turnaround Timeline: Work commences within 2 business days following access provisioning.\n` +
-    `4. Tax Invoicing: Upon formal quote acceptance, a statutory Tax Invoice will be generated under SAC 998313.`
-  );
+  const [termsConditions, setTermsConditions] = useState(DEFAULT_QUOTATION_TERMS);
 
   // Initialize form state
   useEffect(() => {
@@ -78,11 +86,14 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
     if (existingQuotation) {
       setQuotationNumber(existingQuotation.quotationNumber);
+      setCurrency(existingQuotation.currency || 'INR');
       setSelectedClientId(existingQuotation.clientId || '');
       setSelectedLeadId(existingQuotation.leadId || '');
       setSelectedProjectId(existingQuotation.projectId || '');
       setClientName(existingQuotation.clientName || '');
-      setLeadName(existingQuotation.leadName || '');
+      setLeadName(existingQuotation.contactPerson || existingQuotation.leadName || '');
+      setClientEmail(existingQuotation.clientEmail || '');
+      setClientAddress(existingQuotation.clientAddress || '');
       setClientGstin(existingQuotation.clientGstin || '');
       setProjectName(existingQuotation.projectName || '');
       setIssueDate(existingQuotation.issueDate);
@@ -97,16 +108,26 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
       setTaxRate(existingQuotation.taxRate ?? 18);
       setHsnSacCode(existingQuotation.hsnSacCode || '998313');
       setNotes(existingQuotation.notes || '');
-      setTermsConditions(existingQuotation.termsConditions || '');
+      setTermsConditions(existingQuotation.termsConditions || DEFAULT_QUOTATION_TERMS);
       setTargetType(existingQuotation.leadId ? 'lead' : 'client');
     } else {
-      // New quotation defaults
+      // New quotation defaults with sequential QT-YYYY-XXXX numbering
       const now = new Date();
-      const issueIso = now.toISOString().split('T')[0];
-      const validIso = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-      
-      const randomSeq = String(Math.floor(100 + Math.random() * 900));
-      setQuotationNumber(`QT-${now.getFullYear()}-${randomSeq}`);
+      const year = now.getFullYear();
+      const issueIso = getTodayLocalKey(now);
+      const validIso = getTodayLocalKey(new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000));
+
+      const existingQuotes: Quotation[] = store?.quotations || [];
+      let maxSeq = 0;
+      for (const q of existingQuotes) {
+        const parts = String(q.quotationNumber || '').split('-');
+        const seq = parseInt(parts[parts.length - 1], 10);
+        if (!Number.isNaN(seq) && seq > maxSeq) maxSeq = seq;
+      }
+      setQuotationNumber(`QT-${year}-${String(maxSeq + 1).padStart(4, '0')}`);
+      setCurrency('INR');
+      setSelectedProjectId('');
+      setProjectName('');
       setIssueDate(issueIso);
       setValidUntil(validIso);
       setStatus('Draft');
@@ -116,45 +137,60 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
       setTaxRate(18);
       setHsnSacCode('998313');
       setNotes('');
+      setTermsConditions(DEFAULT_QUOTATION_TERMS);
+      setClientEmail('');
+      setClientAddress('');
 
       if (initialLeadId) {
         setTargetType('lead');
+        setSelectedClientId('');
         setSelectedLeadId(initialLeadId);
         const l = leads.find(lead => lead.id === initialLeadId);
         if (l) {
           setLeadName(l.name);
           setClientName(l.company || l.name);
+          setClientEmail(l.email || '');
+          setClientAddress(l.location || '');
           const val = l.estimatedDealValue || 25000;
           setItems([{ description: `${l.interestedService || 'AI Automation'} Sprint Delivery`, quantity: 1, unitPrice: val, total: val, hsnSac: '998313' }]);
         }
       } else if (initialClientId) {
         setTargetType('client');
+        setSelectedLeadId('');
         setSelectedClientId(initialClientId);
         const c = clients.find(cl => cl.id === initialClientId);
         if (c) {
           setClientName(c.company || c.name);
           setLeadName(c.name);
+          setClientEmail(c.email || '');
+          setClientAddress(c.address || '');
           setClientGstin(c.gstTaxId || '');
           setItems([{ description: `Bespoke AI Engineering Sprint`, quantity: 1, unitPrice: 30000, total: 30000, hsnSac: '998313' }]);
         }
       } else if (clients.length > 0) {
         setTargetType('client');
+        setSelectedLeadId('');
         setSelectedClientId(clients[0].id);
         setClientName(clients[0].company || clients[0].name);
         setLeadName(clients[0].name);
+        setClientEmail(clients[0].email || '');
+        setClientAddress(clients[0].address || '');
         setClientGstin(clients[0].gstTaxId || '');
         setItems([{ description: `AI Automation & Core Platform Development`, quantity: 1, unitPrice: 25000, total: 25000, hsnSac: '998313' }]);
       }
     }
-  }, [isOpen, existingQuotation, initialLeadId, initialClientId, clients, leads]);
+  }, [isOpen, existingQuotation, initialLeadId, initialClientId]);
 
   // Handle client selection change
   const handleClientChange = (clientId: string) => {
     setSelectedClientId(clientId);
+    setSelectedLeadId('');
     const c = clients.find(cl => cl.id === clientId);
     if (c) {
       setClientName(c.company || c.name);
       setLeadName(c.name);
+      setClientEmail(c.email || '');
+      setClientAddress(c.address || '');
       setClientGstin(c.gstTaxId || '');
     }
   };
@@ -162,10 +198,13 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   // Handle lead selection change
   const handleLeadChange = (leadId: string) => {
     setSelectedLeadId(leadId);
+    setSelectedClientId('');
     const l = leads.find(ld => ld.id === leadId);
     if (l) {
       setLeadName(l.name);
       setClientName(l.company || l.name);
+      setClientEmail(l.email || '');
+      setClientAddress(l.location || '');
       if (l.estimatedDealValue && l.estimatedDealValue > 0) {
         setItems(prev => prev.map((it, idx) => idx === 0 ? { ...it, description: `${l.interestedService} Implementation`, unitPrice: l.estimatedDealValue, total: it.quantity * l.estimatedDealValue } : it));
       }
@@ -191,10 +230,11 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   const handleItemChange = (index: number, field: keyof QuotationItem, value: any) => {
     setItems(prev => {
       const copy = [...prev];
-      const item = { ...copy[index], [field]: value };
+      const nextVal = (field === 'quantity' || field === 'unitPrice') ? (Number(value) || 0) : value;
+      const item = { ...copy[index], [field]: nextVal };
       if (field === 'quantity' || field === 'unitPrice') {
-        const qty = field === 'quantity' ? Number(value) : item.quantity;
-        const price = field === 'unitPrice' ? Number(value) : item.unitPrice;
+        const qty = Number(item.quantity) || 0;
+        const price = Number(item.unitPrice) || 0;
         item.total = Math.round(qty * price);
       }
       copy[index] = item;
@@ -250,12 +290,18 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
     const payload: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'> = {
       quotationNumber: quotationNumber.trim(),
+      currency,
+      targetType: targetType === 'lead' ? 'Lead' : 'Client',
       leadId: targetType === 'lead' ? (resolvedLeadId || undefined) : undefined,
       leadName: leadName.trim() || undefined,
+      contactPerson: leadName.trim() || undefined,
       clientId: targetType === 'client' ? (resolvedClientId || undefined) : undefined,
       clientName: clientName.trim(),
+      recipientName: leadName.trim() || clientName.trim(),
       companyName: clientName.trim(),
       company: clientName.trim(),
+      clientEmail: clientEmail.trim() || undefined,
+      clientAddress: clientAddress.trim() || undefined,
       serviceTitle: firstItemDesc,
       title: firstItemDesc,
       projectId: selectedProjectId || undefined,
@@ -297,30 +343,36 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/70 backdrop-blur-xs overflow-y-auto">
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="quotation-modal-title"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.95 }}
-        className="bg-white rounded-3xl max-w-3xl w-full shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[95vh]"
+        className="bg-white rounded-3xl max-w-3xl w-full shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[94dvh]"
       >
         {/* Modal Header */}
         <div className="p-4 sm:px-6 bg-gray-50 border-b border-gray-100 flex items-center justify-between flex-shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white font-black italic flex items-center justify-center text-sm shadow-xs">
+            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white font-black italic flex items-center justify-center text-sm shadow-sm shrink-0">
               Q
             </div>
             <div>
-              <h3 className="font-extrabold text-sm text-gray-900 leading-none">
+              <h3 id="quotation-modal-title" className="font-extrabold text-sm text-gray-900 leading-none">
                 {existingQuotation ? `Edit Quotation ${existingQuotation.quotationNumber}` : 'Create Commercial Quotation'}
               </h3>
               <span className="text-[11px] text-gray-400 block mt-0.5">
-                Build itemized deliverables, pricing schedules, discounts & terms
+                Build itemized deliverables, pricing schedules, discounts &amp; terms
               </span>
             </div>
           </div>
 
           <button
+            type="button"
+            aria-label="Close quotation modal"
             onClick={onClose}
             className="p-1.5 text-gray-400 hover:text-black rounded-lg hover:bg-gray-200 transition-colors cursor-pointer btn-press"
           >
@@ -329,19 +381,31 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
         </div>
 
         {/* Modal Form Content */}
-        <form onSubmit={handleSubmit} className="p-6 overflow-y-auto flex-1 space-y-6 text-xs text-gray-800">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 overflow-y-auto crm-scrollbar flex-1 space-y-6 text-xs text-gray-800">
           {/* Target Type Selector */}
           <div>
             <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block mb-2">
               Quotation Recipient Category:
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <button
                 type="button"
-                onClick={() => setTargetType('client')}
+                onClick={() => {
+                  setTargetType('client');
+                  setSelectedLeadId('');
+                  const c = clients.find(cl => cl.id === selectedClientId) || clients[0];
+                  if (c) {
+                    setSelectedClientId(c.id);
+                    setClientName(c.company || c.name);
+                    setLeadName(c.name);
+                    setClientEmail(c.email || '');
+                    setClientAddress(c.address || '');
+                    setClientGstin(c.gstTaxId || '');
+                  }
+                }}
                 className={`flex-1 py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all ${
                   targetType === 'client'
-                    ? 'bg-black text-[#CCFF00] border-black shadow-xs'
+                    ? 'bg-black text-[#CCFF00] border-black shadow-sm'
                     : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
                 }`}
               >
@@ -349,10 +413,22 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setTargetType('lead')}
+                onClick={() => {
+                  setTargetType('lead');
+                  setSelectedClientId('');
+                  setClientGstin('');
+                  const l = leads.find(ld => ld.id === selectedLeadId) || leads[0];
+                  if (l) {
+                    setSelectedLeadId(l.id);
+                    setLeadName(l.name);
+                    setClientName(l.company || l.name);
+                    setClientEmail(l.email || '');
+                    setClientAddress(l.location || '');
+                  }
+                }}
                 className={`flex-1 py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all ${
                   targetType === 'lead'
-                    ? 'bg-black text-[#CCFF00] border-black shadow-xs'
+                    ? 'bg-black text-[#CCFF00] border-black shadow-sm'
                     : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
                 }`}
               >
@@ -366,30 +442,30 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             {targetType === 'client' ? (
               <div>
                 <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Select Client Account:</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Select Client Account"
                   value={selectedClientId}
-                  onChange={(e) => handleClientChange(e.target.value)}
-                  className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium text-gray-900 outline-none focus:border-black"
-                >
-                  <option value="">-- Choose Existing Client --</option>
-                  {clients.map(c => (
-                    <option key={c.id} value={c.id}>{c.company} ({c.name})</option>
-                  ))}
-                </select>
+                  onChange={(val) => handleClientChange(val)}
+                  buttonClassName="bg-white"
+                  options={[
+                    { value: '', label: '-- Choose Existing Client --' },
+                    ...clients.map(c => ({ value: c.id, label: `${c.company} (${c.name})` }))
+                  ]}
+                />
               </div>
             ) : (
               <div>
                 <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Select Lead Opportunity:</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Select Lead Opportunity"
                   value={selectedLeadId}
-                  onChange={(e) => handleLeadChange(e.target.value)}
-                  className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium text-gray-900 outline-none focus:border-black"
-                >
-                  <option value="">-- Choose Active Lead --</option>
-                  {leads.map(l => (
-                    <option key={l.id} value={l.id}>{l.name} - {l.company || 'No Company'} (₹{l.estimatedDealValue?.toLocaleString('en-IN')})</option>
-                  ))}
-                </select>
+                  onChange={(val) => handleLeadChange(val)}
+                  buttonClassName="bg-white"
+                  options={[
+                    { value: '', label: '-- Choose Active Lead --' },
+                    ...leads.map(l => ({ value: l.id, label: `${l.name} - ${l.company || 'No Company'} (₹${l.estimatedDealValue?.toLocaleString('en-IN')})` }))
+                  ]}
+                />
               </div>
             )}
 
@@ -423,13 +499,55 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 value={clientGstin}
                 onChange={(e) => setClientGstin(e.target.value)}
                 placeholder="e.g. 29ABCDE1234F1Z5"
-                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-mono font-medium text-gray-900 outline-none focus:border-black"
+                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-mono font-medium text-gray-900 outline-none focus:border-black uppercase"
               />
             </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Billing / Client Address:</label>
+              <input
+                type="text"
+                value={clientAddress}
+                onChange={(e) => setClientAddress(e.target.value)}
+                placeholder="City, State, Country"
+                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium text-gray-900 outline-none focus:border-black"
+              />
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Client Reference Contact:</label>
+              <input
+                type="text"
+                value={clientEmail}
+                onChange={(e) => setClientEmail(e.target.value)}
+                placeholder="billing@company.com or WhatsApp handle"
+                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium text-gray-900 outline-none focus:border-black"
+              />
+            </div>
+
+            {projects.length > 0 && (
+              <div className="sm:col-span-2">
+                <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Linked Project (Optional):</label>
+                <CustomSelect
+                  ariaLabel="Linked Project"
+                  value={selectedProjectId}
+                  onChange={(val) => {
+                    setSelectedProjectId(val);
+                    const p = projects.find(pr => pr.id === val);
+                    setProjectName(p ? p.name : '');
+                  }}
+                  buttonClassName="bg-white"
+                  options={[
+                    { value: '', label: '-- No Linked Project (Standalone Proposal) --' },
+                    ...projects.map(p => ({ value: p.id, label: `${p.name} (${p.clientName})` }))
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
-          {/* Reference & Validity Dates */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          {/* Reference, Currency & Validity Dates */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Quotation Ref #:</label>
               <input
@@ -442,48 +560,67 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             </div>
 
             <div>
+              <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Currency:</label>
+              <CustomSelect
+                ariaLabel="Quotation Currency"
+                value={currency}
+                onChange={(val) => setCurrency(val as Currency)}
+                buttonClassName="bg-white font-bold"
+                options={[
+                  { value: 'INR', label: '₹ INR' },
+                  { value: 'USD', label: '$ USD' },
+                  { value: 'EUR', label: '€ EUR' },
+                  { value: 'GBP', label: '£ GBP' },
+                  { value: 'AED', label: 'AED' }
+                ]}
+              />
+            </div>
+
+            <div>
               <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Issue Date:</label>
-              <input
-                type="date"
+              <CustomDatePicker
+                ariaLabel="Issue Date"
                 required
                 value={issueDate}
-                onChange={(e) => setIssueDate(e.target.value)}
-                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-semibold text-gray-900 outline-none focus:border-black"
+                onChange={(val) => setIssueDate(val)}
+                triggerClassName="bg-white"
               />
             </div>
 
             <div>
               <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Valid Until (14d):</label>
-              <input
-                type="date"
+              <CustomDatePicker
+                ariaLabel="Valid Until"
                 required
                 value={validUntil}
-                onChange={(e) => setValidUntil(e.target.value)}
-                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-semibold text-gray-900 outline-none focus:border-black"
+                onChange={(val) => setValidUntil(val)}
+                triggerClassName="bg-white"
               />
             </div>
 
             <div>
               <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Quotation Status:</label>
-              <select
+              <CustomSelect
+                ariaLabel="Quotation Status"
                 value={status}
-                onChange={(e) => setStatus(e.target.value as QuotationStatus)}
-                className="w-full bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-semibold text-gray-900 outline-none focus:border-black"
-              >
-                <option value="Draft">Draft</option>
-                <option value="Sent">Sent to Customer</option>
-                <option value="Accepted">Accepted by Customer</option>
-                <option value="Declined">Declined</option>
-                <option value="Expired">Expired</option>
-              </select>
+                onChange={(val) => setStatus(val as QuotationStatus)}
+                buttonClassName="bg-white"
+                options={[
+                  { value: 'Draft', label: 'Draft' },
+                  { value: 'Sent', label: 'Sent to Customer' },
+                  { value: 'Accepted', label: 'Accepted by Customer' },
+                  { value: 'Declined', label: 'Declined' },
+                  { value: 'Expired', label: 'Expired' }
+                ]}
+              />
             </div>
           </div>
 
           {/* Scope Deliverables (Line Items) Builder */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">Deliverables & Scope Breakdown</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">Deliverables &amp; Scope Breakdown</span>
                 <span className="text-[11px] text-gray-400">Add granular sprints, services or custom deliverables</span>
               </div>
               <button
@@ -496,18 +633,19 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             </div>
 
             <div className="border border-gray-200 rounded-2xl overflow-hidden">
-              <div className="bg-gray-50 border-b border-gray-200 px-4 py-2.5 grid grid-cols-12 gap-2 text-[10px] font-bold uppercase text-gray-600">
+              <div className="hidden sm:grid bg-gray-50 border-b border-gray-200 px-4 py-2.5 grid-cols-12 gap-2 text-[10px] font-bold uppercase text-gray-600">
                 <span className="col-span-6">Scope / Deliverable Description</span>
                 <span className="col-span-2 text-center">SAC Code</span>
                 <span className="col-span-1 text-center">Qty</span>
-                <span className="col-span-2 text-right">Unit Rate (₹)</span>
+                <span className="col-span-2 text-right">Unit Rate ({getCurrencySymbol(currency)})</span>
                 <span className="col-span-1 text-center"></span>
               </div>
 
-              <div className="divide-y divide-gray-100 p-2 space-y-2">
+              <div className="divide-y divide-gray-100 p-2 sm:p-2 space-y-2">
                 {items.map((item, idx) => (
-                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                    <div className="col-span-6">
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center pt-2 first:pt-0 sm:pt-0">
+                    <div className="sm:col-span-6">
+                      <span className="sm:hidden text-[10px] font-bold uppercase text-gray-400 block mb-0.5">Deliverable Description</span>
                       <input
                         type="text"
                         required
@@ -517,42 +655,49 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                         className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs text-gray-900 outline-none focus:border-black"
                       />
                     </div>
-                    <div className="col-span-2">
-                      <input
-                        type="text"
-                        value={item.hsnSac || hsnSacCode}
-                        onChange={(e) => handleItemChange(idx, 'hsnSac', e.target.value)}
-                        placeholder="998313"
-                        className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-xs text-center font-mono text-gray-700 outline-none focus:border-black"
-                      />
+                    <div className="grid grid-cols-3 sm:contents gap-2">
+                      <div className="sm:col-span-2">
+                        <span className="sm:hidden text-[10px] font-bold uppercase text-gray-400 block mb-0.5">SAC Code</span>
+                        <input
+                          type="text"
+                          value={item.hsnSac || hsnSacCode}
+                          onChange={(e) => handleItemChange(idx, 'hsnSac', e.target.value)}
+                          placeholder="998313"
+                          className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-xs text-center font-mono text-gray-700 outline-none focus:border-black"
+                        />
+                      </div>
+                      <div className="sm:col-span-1">
+                        <span className="sm:hidden text-[10px] font-bold uppercase text-gray-400 block mb-0.5">Qty</span>
+                        <input
+                          type="number"
+                          min="1"
+                          value={item.quantity}
+                          onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
+                          className="w-full bg-white border border-gray-200 rounded-lg px-1.5 py-1.5 text-xs text-center font-semibold text-gray-900 outline-none focus:border-black"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <span className="sm:hidden text-[10px] font-bold uppercase text-gray-400 block mb-0.5">Rate (₹)</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="500"
+                          value={item.unitPrice}
+                          onChange={(e) => handleItemChange(idx, 'unitPrice', e.target.value)}
+                          className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-xs text-right font-mono font-semibold text-gray-900 outline-none focus:border-black"
+                        />
+                      </div>
                     </div>
-                    <div className="col-span-1">
-                      <input
-                        type="number"
-                        min="1"
-                        value={item.quantity}
-                        onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
-                        className="w-full bg-white border border-gray-200 rounded-lg px-1.5 py-1.5 text-xs text-center font-semibold text-gray-900 outline-none focus:border-black"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <input
-                        type="number"
-                        min="0"
-                        step="500"
-                        value={item.unitPrice}
-                        onChange={(e) => handleItemChange(idx, 'unitPrice', e.target.value)}
-                        className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-xs text-right font-mono font-semibold text-gray-900 outline-none focus:border-black"
-                      />
-                    </div>
-                    <div className="col-span-1 flex items-center justify-center">
+                    <div className="sm:col-span-1 flex items-center justify-end sm:justify-center">
                       <button
                         type="button"
+                        aria-label={`Remove line item ${idx + 1}`}
                         onClick={() => handleRemoveItem(idx)}
-                        className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
+                        className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer flex items-center gap-1 text-[11px]"
                         title="Delete line item"
                       >
                         <Trash2 size={13} />
+                        <span className="sm:hidden font-semibold">Remove</span>
                       </button>
                     </div>
                   </div>
@@ -567,22 +712,22 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
             <div className="space-y-4">
               <div>
                 <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1.5">Tax Classification Mode:</label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <label className="flex items-center gap-1.5 p-2 bg-gray-50 rounded-xl border border-gray-200 text-xs font-semibold cursor-pointer">
                     <input
                       type="radio"
                       name="taxMode"
                       checked={isGst && gstType === 'IGST'}
-                      onChange={() => { setIsGst(true); setGstType('IGST'); setTaxRate(18); }}
+                      onChange={() => { setIsGst(true); setGstType('IGST'); if (!taxRate) setTaxRate(18); }}
                     />
-                    <span>Inter-State (IGST 18%)</span>
+                    <span>Inter-State (IGST)</span>
                   </label>
                   <label className="flex items-center gap-1.5 p-2 bg-gray-50 rounded-xl border border-gray-200 text-xs font-semibold cursor-pointer">
                     <input
                       type="radio"
                       name="taxMode"
                       checked={isGst && gstType === 'CGST_SGST'}
-                      onChange={() => { setIsGst(true); setGstType('CGST_SGST'); setTaxRate(18); }}
+                      onChange={() => { setIsGst(true); setGstType('CGST_SGST'); if (!taxRate) setTaxRate(18); }}
                     />
                     <span>Intra-State (CGST + SGST)</span>
                   </label>
@@ -598,8 +743,27 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
                 </div>
               </div>
 
+              {isGst && (
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">GST Tax Rate:</label>
+                  <CustomSelect
+                    ariaLabel="Quotation Tax Rate"
+                    value={String(taxRate)}
+                    onChange={(val) => setTaxRate(Number(val))}
+                    buttonClassName="bg-white font-bold"
+                    options={[
+                      { value: '18', label: '18% GST (Standard IT/SaaS)' },
+                      { value: '12', label: '12% GST' },
+                      { value: '5', label: '5% GST' },
+                      { value: '28', label: '28% GST' },
+                      { value: '0', label: '0% Exempt' },
+                    ]}
+                  />
+                </div>
+              )}
+
               <div>
-                <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Commercial Discount (₹):</label>
+                <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Commercial Discount ({getCurrencySymbol(currency)}):</label>
                 <input
                   type="number"
                   min="0"
@@ -614,33 +778,33 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
 
             {/* Right: Calculated Summary Box */}
             <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 space-y-2 text-xs">
-              <span className="font-extrabold uppercase text-gray-900 block text-[11px] mb-2">Quotation Financial Summary</span>
+              <span className="font-extrabold uppercase text-gray-900 block text-[11px] mb-2">Quotation Financial Summary ({currency})</span>
               <div className="flex justify-between text-gray-600">
                 <span>Items Subtotal:</span>
-                <span className="font-mono font-bold text-gray-900">₹{subtotal.toLocaleString('en-IN')}</span>
+                <span className="font-mono font-bold text-gray-900">{getCurrencySymbol(currency)}{subtotal.toLocaleString('en-IN')}</span>
               </div>
               {discountAmount > 0 && (
                 <div className="flex justify-between text-emerald-700 font-semibold">
                   <span>Special Discount:</span>
-                  <span className="font-mono">- ₹{discountAmount.toLocaleString('en-IN')}</span>
+                  <span className="font-mono">- {getCurrencySymbol(currency)}{discountAmount.toLocaleString('en-IN')}</span>
                 </div>
               )}
               {isGst ? (
                 gstType === 'CGST_SGST' ? (
                   <>
                     <div className="flex justify-between text-gray-600">
-                      <span>CGST (9%):</span>
-                      <span className="font-mono text-gray-900">₹{cgst.toLocaleString('en-IN')}</span>
+                      <span>CGST ({effectiveTaxRate / 2}%):</span>
+                      <span className="font-mono text-gray-900">{getCurrencySymbol(currency)}{cgst.toLocaleString('en-IN')}</span>
                     </div>
                     <div className="flex justify-between text-gray-600">
-                      <span>SGST (9%):</span>
-                      <span className="font-mono text-gray-900">₹{sgst.toLocaleString('en-IN')}</span>
+                      <span>SGST ({effectiveTaxRate / 2}%):</span>
+                      <span className="font-mono text-gray-900">{getCurrencySymbol(currency)}{sgst.toLocaleString('en-IN')}</span>
                     </div>
                   </>
                 ) : (
                   <div className="flex justify-between text-gray-600">
-                    <span>IGST (18%):</span>
-                    <span className="font-mono text-gray-900">₹{igst.toLocaleString('en-IN')}</span>
+                    <span>IGST ({effectiveTaxRate}%):</span>
+                    <span className="font-mono text-gray-900">{getCurrencySymbol(currency)}{igst.toLocaleString('en-IN')}</span>
                   </div>
                 )
               ) : (
@@ -651,7 +815,7 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
               )}
               <div className="flex justify-between pt-2 border-t-2 border-gray-900 text-sm font-extrabold text-gray-900">
                 <span>Estimated Grand Total:</span>
-                <span className="font-mono text-indigo-700">₹{grandTotal.toLocaleString('en-IN')}</span>
+                <span className="font-mono text-indigo-700">{getCurrencySymbol(currency)}{grandTotal.toLocaleString('en-IN')}</span>
               </div>
             </div>
           </div>
@@ -699,6 +863,6 @@ export const QuotationModal: React.FC<QuotationModalProps> = ({
           </div>
         </form>
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };

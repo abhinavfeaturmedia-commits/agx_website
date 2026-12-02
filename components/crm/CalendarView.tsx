@@ -10,6 +10,17 @@ import { CalendarEvent, CalendarEventType } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+
+const toLocalDatetimeInputValue = (isoOrDateStr?: string): string => {
+  if (!isoOrDateStr) return '';
+  const d = new Date(isoOrDateStr);
+  if (isNaN(d.getTime())) return '';
+  const offsetMs = d.getTimezoneOffset() * 60 * 1000;
+  return new Date(d.getTime() - offsetMs).toISOString().slice(0, 16);
+};
 
 interface CalendarViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -175,10 +186,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
       const matchesType = selectedEventType === 'All' || e.eventType === selectedEventType;
       
       const evtClient = clients.find(c => c.id === e.relatedClientId)?.company;
+      const filterLower = selectedClientFilter.toLowerCase();
       const matchesClient = selectedClientFilter === 'All' ||
         e.relatedClientId === selectedClientFilter ||
-        (evtClient && evtClient === selectedClientFilter) ||
-        e.title.includes(selectedClientFilter);
+        (evtClient && evtClient.toLowerCase() === filterLower) ||
+        e.title.toLowerCase().includes(filterLower);
 
       // Selected day filter if in grid mode
       if (selectedDay !== null) {
@@ -200,6 +212,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
   useEffect(() => {
     if (initialSelectedId === 'new') {
       setIsAddEventModalOpen(true);
+      onNavigate('calendar', undefined);
     } else if (initialSelectedId) {
       const match = aggregatedEvents.find(e => e.id === initialSelectedId || e.id.includes(initialSelectedId));
       if (match) {
@@ -211,9 +224,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
             setSelectedDay(d.getDate());
           }
         }
+        onNavigate('calendar', undefined);
       }
     }
-  }, [initialSelectedId, aggregatedEvents]);
+  }, [initialSelectedId, aggregatedEvents, onNavigate]);
 
   const handleCreateEvent = (e: React.FormEvent) => {
     e.preventDefault();
@@ -307,11 +321,28 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
     }
   };
 
-  // Check if a date has events in the active month
+  // Check if a date has matching events in the active month (respects search/type/client filters)
   const getEventsForDay = (day: number) => {
+    const q = searchQuery.toLowerCase().trim();
+    const filterLower = selectedClientFilter.toLowerCase();
     return aggregatedEvents.filter(e => {
       const d = new Date(e.startTime);
-      return d.getFullYear() === currentYear && d.getMonth() === currentMonth && d.getDate() === day;
+      if (d.getFullYear() !== currentYear || d.getMonth() !== currentMonth || d.getDate() !== day) {
+        return false;
+      }
+      const matchesSearch = !q ||
+        e.title.toLowerCase().includes(q) ||
+        (e.notes && e.notes.toLowerCase().includes(q)) ||
+        (e.location && e.location.toLowerCase().includes(q)) ||
+        e.participants.some(p => p.toLowerCase().includes(q));
+      if (!matchesSearch) return false;
+      if (selectedEventType !== 'All' && e.eventType !== selectedEventType) return false;
+      const evtClient = clients.find(c => c.id === e.relatedClientId)?.company;
+      const matchesClient = selectedClientFilter === 'All' ||
+        e.relatedClientId === selectedClientFilter ||
+        (evtClient && evtClient.toLowerCase() === filterLower) ||
+        e.title.toLowerCase().includes(filterLower);
+      return matchesClient;
     });
   };
 
@@ -332,6 +363,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              exportService.exportCalendarIcs(filteredEvents);
+              toast.success('ICS Calendar Exported', 'Import this .ics file into Apple Calendar, Outlook, or Google Calendar.');
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold text-xs shadow-2xs transition-colors cursor-pointer"
+          >
+            <CalendarIcon size={14} /> Export .ics
+          </button>
+
           <button
             onClick={handleExportCsv}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold text-xs shadow-2xs transition-colors cursor-pointer"
@@ -421,7 +463,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
 
       {/* Row 2: Navigation & Filter Toolbar */}
       <div className="bg-white p-4 rounded-3xl border border-gray-100 shadow-sm space-y-3">
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+        <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-3">
           {/* Month Stepper & Mode Switcher */}
           <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center bg-gray-100 p-1 rounded-xl">
@@ -473,8 +515,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
           </div>
 
           {/* Search & Dynamic Category/Client Filter */}
-          <div className="flex items-center gap-2 flex-wrap w-full lg:w-auto justify-end">
-            <div className="relative w-full sm:w-60">
+          <div className="flex items-center gap-2 flex-wrap w-full xl:w-auto justify-start xl:justify-end">
+            <div className="relative w-full sm:w-56">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
@@ -485,112 +527,123 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
               />
             </div>
 
-            <select
+            <CustomSelect
               value={selectedEventType}
-              onChange={(e) => setSelectedEventType(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-1.5 outline-none cursor-pointer"
-            >
-              <option value="All">All Operations ({aggregatedEvents.length})</option>
-              {EVENT_TYPES.map(t => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
+              onChange={(val) => setSelectedEventType(val)}
+              ariaLabel="Filter events by type"
+              className="w-full sm:w-auto min-w-[165px]"
+              triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-1.5"
+              options={[
+                { value: 'All', label: `All Operations (${aggregatedEvents.length})` },
+                ...EVENT_TYPES.map(t => ({ value: t, label: t })),
+              ]}
+            />
 
-            <select
+            <CustomSelect
               value={selectedClientFilter}
-              onChange={(e) => setSelectedClientFilter(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-1.5 outline-none cursor-pointer max-w-[160px] truncate"
-            >
-              <option value="All">All Clients ({dynamicClients.length})</option>
-              {dynamicClients.map(c => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
+              onChange={(val) => setSelectedClientFilter(val)}
+              ariaLabel="Filter events by client"
+              className="w-full sm:w-auto min-w-[140px] max-w-full sm:max-w-[180px]"
+              triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-1.5"
+              options={[
+                { value: 'All', label: `All Clients (${dynamicClients.length})` },
+                ...dynamicClients.map(c => ({ value: c, label: c })),
+              ]}
+            />
           </div>
         </div>
       </div>
 
       {/* Row 3: Month Calendar Matrix Grid View */}
       {viewMode === 'grid' && (
-        <div className="bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-4">
-          <div className="grid grid-cols-7 gap-2 text-center text-[11px] font-bold text-gray-400 uppercase tracking-wider pb-2 border-b border-gray-100">
-            <span>Sun</span>
-            <span>Mon</span>
-            <span>Tue</span>
-            <span>Wed</span>
-            <span>Thu</span>
-            <span>Fri</span>
-            <span>Sat</span>
-          </div>
+        <div className="bg-white rounded-3xl p-4 sm:p-5 border border-gray-100 shadow-sm overflow-x-auto">
+          <div className="min-w-[640px] space-y-4">
+            <div className="grid grid-cols-7 gap-2 text-center text-[11px] font-bold text-gray-400 uppercase tracking-wider pb-2 border-b border-gray-100">
+              <span>Sun</span>
+              <span>Mon</span>
+              <span>Tue</span>
+              <span>Wed</span>
+              <span>Thu</span>
+              <span>Fri</span>
+              <span>Sat</span>
+            </div>
 
-          <div className="grid grid-cols-7 gap-2">
-            {/* Leading blank days */}
-            {Array.from({ length: firstDayOfWeek }).map((_, i) => (
-              <div key={`empty-${i}`} className="min-h-[85px] p-2 bg-gray-50/50 rounded-2xl border border-dashed border-gray-100 opacity-40" />
-            ))}
+            <div className="grid grid-cols-7 gap-2">
+              {/* Leading blank days */}
+              {Array.from({ length: firstDayOfWeek }).map((_, i) => (
+                <div key={`empty-${i}`} className="min-h-[85px] p-2 bg-gray-50/50 rounded-2xl border border-dashed border-gray-100 opacity-40" />
+              ))}
 
-            {/* Days of Month */}
-            {Array.from({ length: daysInMonth }).map((_, i) => {
-              const day = i + 1;
-              const dayEvents = getEventsForDay(day);
-              const isToday = isCurrentMonth && today.getDate() === day;
-              const isSelected = selectedDay === day;
+              {/* Days of Month */}
+              {Array.from({ length: daysInMonth }).map((_, i) => {
+                const day = i + 1;
+                const dayEvents = getEventsForDay(day);
+                const isToday = isCurrentMonth && today.getDate() === day;
+                const isSelected = selectedDay === day;
 
-              return (
-                <div
-                  key={`day-${day}`}
-                  onClick={() => setSelectedDay(selectedDay === day ? null : day)}
-                  className={`min-h-[85px] p-2 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${
-                    isSelected
-                      ? 'bg-indigo-50/60 border-indigo-500 shadow-sm ring-2 ring-indigo-500/20'
-                      : isToday
-                      ? 'bg-black text-white border-black shadow-md'
-                      : dayEvents.length > 0
-                      ? 'bg-white border-gray-200 hover:border-gray-400 hover:shadow-xs'
-                      : 'bg-white border-gray-100 hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className={`text-xs font-black ${isToday ? 'text-[#CCFF00]' : isSelected ? 'text-indigo-700' : 'text-gray-900'}`}>
-                      {day}
-                    </span>
-                    {dayEvents.length > 0 && (
-                      <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
-                        isToday ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-700'
-                      }`}>
-                        {dayEvents.length}
+                return (
+                  <div
+                    key={`day-${day}`}
+                    className={`min-h-[88px] p-2 rounded-2xl border transition-all flex flex-col justify-between ${
+                      isSelected
+                        ? 'bg-indigo-50/60 border-indigo-500 shadow-sm ring-2 ring-indigo-500/20'
+                        : isToday
+                        ? 'bg-black text-white border-black shadow-md'
+                        : dayEvents.length > 0
+                        ? 'bg-white border-gray-200 hover:border-gray-400 hover:shadow-sm'
+                        : 'bg-white border-gray-100 hover:bg-gray-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDay(selectedDay === day ? null : day)}
+                      aria-pressed={isSelected}
+                      aria-label={`Select day ${day}, ${dayEvents.length} events`}
+                      className="flex items-center justify-between w-full text-left cursor-pointer rounded focus-visible:outline-2"
+                    >
+                      <span className={`text-xs font-black ${isToday ? 'text-[#CCFF00]' : isSelected ? 'text-indigo-700' : 'text-gray-900'}`}>
+                        {day}
                       </span>
-                    )}
-                  </div>
+                      {dayEvents.length > 0 && (
+                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
+                          isToday ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-700'
+                        }`}>
+                          {dayEvents.length}
+                        </span>
+                      )}
+                    </button>
 
-                  {/* Micro event indicators */}
-                  <div className="space-y-1 my-1">
-                    {dayEvents.slice(0, 2).map(evt => (
-                      <div
-                        key={evt.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedEventForDetails(evt);
-                        }}
-                        className={`text-[9px] font-semibold px-1.5 py-0.5 rounded truncate ${
-                          isToday
-                            ? 'bg-white/15 text-white hover:bg-white/30'
-                            : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
-                        }`}
-                        title={evt.title}
-                      >
-                        {evt.title}
-                      </div>
-                    ))}
-                    {dayEvents.length > 2 && (
-                      <div className={`text-[8px] font-bold ${isToday ? 'text-[#CCFF00]' : 'text-indigo-600'}`}>
-                        +{dayEvents.length - 2} more
-                      </div>
-                    )}
+                    {/* Micro event indicators */}
+                    <div className="space-y-1 my-1">
+                      {dayEvents.slice(0, 2).map(evt => (
+                        <button
+                          type="button"
+                          key={evt.id}
+                          onClick={() => setSelectedEventForDetails(evt)}
+                          className={`w-full text-left text-[9px] font-semibold px-1.5 py-0.5 rounded truncate block cursor-pointer ${
+                            isToday
+                              ? 'bg-white/15 text-white hover:bg-white/30'
+                              : 'bg-gray-100 text-gray-800 hover:bg-gray-200'
+                          }`}
+                          title={evt.title}
+                        >
+                          {evt.title}
+                        </button>
+                      ))}
+                      {dayEvents.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDay(day)}
+                          className={`text-[8px] font-bold cursor-pointer ${isToday ? 'text-[#CCFF00]' : 'text-indigo-600'}`}
+                        >
+                          +{dayEvents.length - 2} more
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -604,7 +657,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
               <p className="text-xs">No scheduled operational events match your filters.</p>
             </div>
           ) : (
-            filteredEvents.map((evt) => (
+            filteredEvents.map((evt) => {
+              const isManualEvent = events.some(ev => ev.id === evt.id);
+              return (
               <div
                 key={evt.id}
                 onClick={() => setSelectedEventForDetails(evt)}
@@ -619,16 +674,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
                       <span className="text-[11px] font-mono font-semibold text-gray-400">
                         {new Date(evt.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEventToDelete(evt);
-                        }}
-                        className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
-                        title="Cancel Event"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      {isManualEvent && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEventToDelete(evt);
+                          }}
+                          aria-label={`Cancel event ${evt.title}`}
+                          className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
+                          title="Cancel Event"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -662,33 +721,45 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
                   </span>
                 </div>
               </div>
-            ))
+            );
+            })
           )}
         </div>
       )}
 
       {/* 360° Event Inspection Drawer */}
-      <AnimatePresence>
-        {selectedEventForDetails && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, x: 400 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 400 }}
-              className="bg-white w-full max-w-xl h-full shadow-2xl overflow-y-auto flex flex-col p-6 sm:p-8 justify-between"
-            >
+      <NativeModal
+        isOpen={!!selectedEventForDetails}
+        onClose={() => setSelectedEventForDetails(null)}
+        variant="drawer"
+        titleId="calendar-event-drawer-title"
+        className="bg-white w-full max-w-xl h-full shadow-2xl overflow-y-auto flex flex-col p-6 sm:p-8 justify-between"
+      >
+        {selectedEventForDetails && (() => {
+          const isManualEvent = events.some(ev => ev.id === selectedEventForDetails.id);
+          return (
+            <>
               <div>
                 {/* Header */}
                 <div className="flex items-start justify-between pb-5 border-b border-gray-100">
                   <div>
-                    <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${getEventBadge(selectedEventForDetails.eventType)} inline-block mb-2`}>
-                      {selectedEventForDetails.eventType}
-                    </span>
-                    <h2 className="text-xl font-extrabold text-gray-900">{selectedEventForDetails.title}</h2>
+                    <div className="flex items-center gap-2 flex-wrap mb-2">
+                      <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${getEventBadge(selectedEventForDetails.eventType)} inline-block`}>
+                        {selectedEventForDetails.eventType}
+                      </span>
+                      {!isManualEvent && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
+                          Auto-Synced Deadline
+                        </span>
+                      )}
+                    </div>
+                    <h2 id="calendar-event-drawer-title" className="text-xl font-extrabold text-gray-900">{selectedEventForDetails.title}</h2>
                     <span className="text-xs text-gray-400 font-mono">ID: {selectedEventForDetails.id}</span>
                   </div>
                   <button
+                    type="button"
                     onClick={() => setSelectedEventForDetails(null)}
+                    aria-label="Close event drawer"
                     className="p-2 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-900 cursor-pointer"
                   >
                     <X size={20} />
@@ -696,9 +767,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
                 </div>
 
                 {/* Quick Linkage Shortcuts */}
-                <div className="grid grid-cols-2 gap-2 my-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 my-4">
                   {selectedEventForDetails.relatedClientId && (
                     <button
+                      type="button"
                       onClick={() => {
                         const cId = selectedEventForDetails.relatedClientId;
                         setSelectedEventForDetails(null);
@@ -711,6 +783,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
                   )}
                   {selectedEventForDetails.relatedProjectId && (
                     <button
+                      type="button"
                       onClick={() => {
                         const pId = selectedEventForDetails.relatedProjectId;
                         setSelectedEventForDetails(null);
@@ -741,20 +814,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
                   )}
                   {selectedEventForDetails.location && (
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-200/60">
-                      <div className="flex items-center gap-2 text-gray-800 truncate">
+                      <div className="flex items-center gap-2 text-gray-800 min-w-0">
                         <MapPin size={15} className="text-rose-500 flex-shrink-0" />
                         <span className="truncate"><strong>Location:</strong> {selectedEventForDetails.location}</span>
                       </div>
-                      {selectedEventForDetails.location.includes('http') && (
-                        <a
-                          href={selectedEventForDetails.location}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-2.5 py-1 bg-black text-white font-bold rounded-lg text-[10px] flex items-center gap-1"
-                        >
-                          <Video size={11} /> Join
-                        </a>
-                      )}
+                      {(() => {
+                        const extractedUrl = selectedEventForDetails.location.match(/https?:\/\/\S+/i)?.[0];
+                        return extractedUrl ? (
+                          <a
+                            href={extractedUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-2.5 py-1 bg-black text-white font-bold rounded-lg text-[10px] flex items-center gap-1 shrink-0"
+                          >
+                            <Video size={11} /> Join
+                          </a>
+                        ) : null;
+                      })()}
                     </div>
                   )}
                   <div className="flex items-center gap-2 text-gray-700 pt-2 border-t border-gray-200/60">
@@ -782,18 +858,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
 
               {/* Drawer Footer */}
               <div className="pt-4 border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const toDelete = selectedEventForDetails;
-                      setSelectedEventForDetails(null);
-                      setEventToDelete(toDelete);
-                    }}
-                    className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 size={13} /> Cancel Event
-                  </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {isManualEvent && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const toDelete = selectedEventForDetails;
+                        setSelectedEventForDetails(null);
+                        setEventToDelete(toDelete);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 size={13} /> Cancel Event
+                    </button>
+                  )}
 
                   {selectedEventForDetails.relatedLeadId && (
                     <button
@@ -827,123 +905,171 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ store, onNavigate, i
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => setSelectedEventForDetails(null)}
-                  className="px-4 py-2 bg-black text-white font-bold text-xs rounded-xl hover:bg-gray-800 cursor-pointer"
+                  className="px-4 py-2 bg-black text-white font-bold text-xs rounded-xl hover:bg-gray-800 cursor-pointer ml-auto"
                 >
                   Close
                 </button>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+            </>
+          );
+        })()}
+      </NativeModal>
 
       {/* Schedule Event Modal */}
-      {isAddEventModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Schedule Operational Calendar Event</h3>
-              <button onClick={() => setIsAddEventModalOpen(false)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
-            </div>
-            <form onSubmit={handleCreateEvent} className="space-y-4 text-xs">
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Event Title *</label>
-                <input type="text" required value={newEvent.title} onChange={(e) => setNewEvent({ ...newEvent, title: e.target.value })} placeholder="e.g. Sprint Demo with Shrawello Execs" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Event Type</label>
-                  <select value={newEvent.eventType} onChange={(e) => setNewEvent({ ...newEvent, eventType: e.target.value as CalendarEventType })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer">
-                    {EVENT_TYPES.map(t => (<option key={t} value={t}>{t}</option>))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Location / Link</label>
-                  <input type="text" value={newEvent.location} onChange={(e) => setNewEvent({ ...newEvent, location: e.target.value })} placeholder="Google Meet / Zoom" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Start Time *</label>
-                  <input type="datetime-local" value={newEvent.startTime.substring(0, 16)} onChange={(e) => setNewEvent({ ...newEvent, startTime: new Date(e.target.value).toISOString() })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Target End Time</label>
-                  <input type="datetime-local" value={newEvent.endTime.substring(0, 16)} onChange={(e) => setNewEvent({ ...newEvent, endTime: new Date(e.target.value).toISOString() })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Client Account Link</label>
-                  <select
-                    value={newEvent.relatedClientId}
-                    onChange={(e) => {
-                      const clientProjects = projects.filter(p => p.clientId === e.target.value);
-                      setNewEvent({
-                        ...newEvent,
-                        relatedClientId: e.target.value,
-                        relatedProjectId: clientProjects[0]?.id || '',
-                        relatedLeadId: ''
-                      });
-                    }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="">-- No Client Account --</option>
-                    {clients.map(c => (<option key={c.id} value={c.id}>{c.company}</option>))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Or Linked Lead / Opportunity</label>
-                  <select
-                    value={newEvent.relatedLeadId}
-                    onChange={(e) => {
-                      setNewEvent({
-                        ...newEvent,
-                        relatedLeadId: e.target.value,
-                        relatedClientId: '',
-                        relatedProjectId: ''
-                      });
-                    }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="">-- No Lead Opportunity --</option>
-                    {leads.map(l => (<option key={l.id} value={l.id}>{l.company || l.name} ({l.status})</option>))}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Agenda & Notes</label>
-                <textarea rows={3} value={newEvent.notes} onChange={(e) => setNewEvent({ ...newEvent, notes: e.target.value })} placeholder="Key talking points or deliverables to review..." className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-              </div>
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsAddEventModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold shadow-md cursor-pointer">Save Event</button>
-              </div>
-            </form>
-          </motion.div>
+      <NativeModal
+        isOpen={isAddEventModalOpen}
+        onClose={() => setIsAddEventModalOpen(false)}
+        titleId="schedule-event-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+          <h3 id="schedule-event-modal-title" className="font-extrabold text-lg text-gray-900">Schedule Operational Calendar Event</h3>
+          <button
+            type="button"
+            onClick={() => setIsAddEventModalOpen(false)}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+          >
+            <X size={18} />
+          </button>
         </div>
-      )}
+        <form onSubmit={handleCreateEvent} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">Event Title *</label>
+            <input type="text" required value={newEvent.title} onChange={(e) => setNewEvent({ ...newEvent, title: e.target.value })} placeholder="e.g. Sprint Demo with Shrawello Execs" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Event Type</label>
+              <CustomSelect
+                value={newEvent.eventType}
+                onChange={(val) => setNewEvent({ ...newEvent, eventType: val as CalendarEventType })}
+                ariaLabel="Event Type"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={EVENT_TYPES.map(t => ({ value: t, label: t }))}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Location / Link</label>
+              <input type="text" value={newEvent.location} onChange={(e) => setNewEvent({ ...newEvent, location: e.target.value })} placeholder="Google Meet / Zoom" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Start Time *</label>
+              <CustomDatePicker
+                ariaLabel="Start Time"
+                mode="datetime"
+                required
+                value={toLocalDatetimeInputValue(newEvent.startTime)}
+                onChange={(val) => {
+                  if (!val) return;
+                  const parsed = new Date(val);
+                  if (!isNaN(parsed.getTime())) {
+                    setNewEvent({ ...newEvent, startTime: parsed.toISOString() });
+                  }
+                }}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Target End Time</label>
+              <CustomDatePicker
+                ariaLabel="Target End Time"
+                mode="datetime"
+                value={toLocalDatetimeInputValue(newEvent.endTime)}
+                onChange={(val) => {
+                  if (!val) {
+                    setNewEvent({ ...newEvent, endTime: '' });
+                    return;
+                  }
+                  const parsed = new Date(val);
+                  if (!isNaN(parsed.getTime())) {
+                    setNewEvent({ ...newEvent, endTime: parsed.toISOString() });
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Client Account Link</label>
+              <CustomSelect
+                value={newEvent.relatedClientId}
+                onChange={(val) => {
+                  const clientProjects = projects.filter(p => p.clientId === val);
+                  setNewEvent({
+                    ...newEvent,
+                    relatedClientId: val,
+                    relatedProjectId: clientProjects[0]?.id || '',
+                    relatedLeadId: ''
+                  });
+                }}
+                ariaLabel="Client Account Link"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={[
+                  { value: '', label: '-- No Client Account --' },
+                  ...clients.map(c => ({ value: c.id, label: c.company })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Or Linked Lead / Opportunity</label>
+              <CustomSelect
+                value={newEvent.relatedLeadId}
+                onChange={(val) => {
+                  setNewEvent({
+                    ...newEvent,
+                    relatedLeadId: val,
+                    relatedClientId: '',
+                    relatedProjectId: ''
+                  });
+                }}
+                ariaLabel="Linked Lead Opportunity"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={[
+                  { value: '', label: '-- No Lead Opportunity --' },
+                  ...leads.map(l => ({ value: l.id, label: `${l.company || l.name} (${l.status})` })),
+                ]}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">Agenda & Notes</label>
+            <textarea rows={3} value={newEvent.notes} onChange={(e) => setNewEvent({ ...newEvent, notes: e.target.value })} placeholder="Key talking points or deliverables to review..." className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+          </div>
+          <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
+            <button type="button" onClick={() => setIsAddEventModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+            <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold shadow-md cursor-pointer">Save Event</button>
+          </div>
+        </form>
+      </NativeModal>
 
       {/* Delete Event Confirmation */}
-      {eventToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center">
+      <NativeModal
+        isOpen={!!eventToDelete}
+        onClose={() => setEventToDelete(null)}
+        titleId="delete-event-modal-title"
+        className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center"
+      >
+        {eventToDelete && (
+          <>
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
-            <h3 className="font-extrabold text-base text-gray-900 mb-1">Cancel Event?</h3>
+            <h3 id="delete-event-modal-title" className="font-extrabold text-base text-gray-900 mb-1">Cancel Event?</h3>
             <p className="text-xs text-gray-500 mb-5">
               Are you sure you want to remove <strong>{eventToDelete.title}</strong> from your schedule?
             </p>
             <div className="flex items-center gap-2">
-              <button onClick={() => setEventToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Back</button>
-              <button onClick={() => { deleteCalendarEvent(eventToDelete.id); setEventToDelete(null); toast.success('Event Cancelled', 'Event removed from schedule.'); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Cancel Event</button>
+              <button type="button" onClick={() => setEventToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Back</button>
+              <button type="button" onClick={() => { deleteCalendarEvent(eventToDelete.id); setEventToDelete(null); toast.success('Event Cancelled', 'Event removed from schedule.'); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Cancel Event</button>
             </div>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
     </div>
   );
 };

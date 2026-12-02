@@ -8,8 +8,14 @@ import {
 } from 'lucide-react';
 import { Task, TaskStatus, Priority } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
+import { diffCalendarDays, getTodayLocalKey, parsePlainDateParts } from '../../lib/crmHelpers';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { BatchActionBar } from './BatchActionBar';
 
 interface TasksViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -27,12 +33,9 @@ const TASK_STATUSES: { status: TaskStatus; label: string; badge: string; color: 
 
 const formatFriendlyDueDate = (dateStr?: string) => {
   if (!dateStr) return { text: 'Open', badgeClass: 'bg-gray-100 text-gray-500' };
-  const target = new Date(dateStr);
-  if (isNaN(target.getTime())) return { text: dateStr, badgeClass: 'bg-gray-100 text-gray-600' };
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  target.setHours(0, 0, 0, 0);
-  const diffDays = Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+  const parts = parsePlainDateParts(dateStr);
+  const diffDays = diffCalendarDays(dateStr);
+  if (!parts || diffDays === null) return { text: dateStr, badgeClass: 'bg-gray-100 text-gray-600' };
 
   if (diffDays < 0) {
     return {
@@ -58,8 +61,12 @@ const formatFriendlyDueDate = (dateStr?: string) => {
       badgeClass: 'bg-indigo-50 text-indigo-700 border border-indigo-200/80 font-semibold'
     };
   }
+  const localDisplay = new Date(parts.year, parts.month - 1, parts.day).toLocaleDateString('en-IN', {
+    month: 'short',
+    day: 'numeric'
+  });
   return {
-    text: target.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' }),
+    text: localDisplay,
     badgeClass: 'bg-gray-50 text-gray-700 border border-gray-200 font-medium'
   };
 };
@@ -67,16 +74,19 @@ const formatFriendlyDueDate = (dateStr?: string) => {
 export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initialSelectedId }) => {
   const {
     tasks, addTask, updateTask, updateTaskStatus, deleteTask,
-    projects, clients, leads, currentUser, teamMembers, taskCompletionRate
+    projects, clients, leads, currentUser, teamMembers, taskCompletionRate,
+    hasPermission, canPerformAction, batchMutateRecords
   } = store;
 
-  const [viewMode, setViewMode] = useState<'kanban' | 'list'>('list');
+  const [viewMode, setViewMode] = useState<'kanban' | 'list' | 'workload'>('list');
   const [searchQuery, setSearchQuery] = useState('');
   const [filterProject, setFilterProject] = useState<string>('All');
   const [filterAssignee, setFilterAssignee] = useState<string>('All');
   const [filterPriority, setFilterPriority] = useState<string>('All');
   const [filterStatus, setFilterStatus] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'dueDate' | 'priority' | 'hours' | 'recent'>('dueDate');
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // Task 360 Detail Drawer & Modals State
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -87,25 +97,35 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
   // Quick column task creation
   const [quickAddColumn, setQuickAddColumn] = useState<TaskStatus | null>(null);
   const [quickTaskTitle, setQuickTaskTitle] = useState('');
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
+  const [newTaskComment, setNewTaskComment] = useState('');
 
   // Auto-open task modal or filter by project if navigated with entity ID
   useEffect(() => {
     if (initialSelectedId === 'new') {
       setIsAddModalOpen(true);
       onNavigate('tasks', undefined);
+    } else if (initialSelectedId?.startsWith('new:')) {
+      const targetDue = initialSelectedId.slice(4);
+      if (targetDue) {
+        setNewTask(prev => ({ ...prev, dueDate: targetDue }));
+      }
+      setIsAddModalOpen(true);
+      onNavigate('tasks', undefined);
     } else if (initialSelectedId) {
       const matchTask = tasks.find(t => t.id === initialSelectedId);
       if (matchTask) {
         setSelectedTask(matchTask);
+        onNavigate('tasks', undefined);
       } else {
         const matchProject = projects.find(p => p.id === initialSelectedId);
         if (matchProject) {
           setFilterProject(matchProject.id);
+          onNavigate('tasks', undefined);
         }
       }
-      onNavigate('tasks', undefined);
     }
-  }, [initialSelectedId]);
+  }, [initialSelectedId, tasks, projects, onNavigate]);
 
   // Form state for creating a new task
   const [newTask, setNewTask] = useState({
@@ -122,6 +142,18 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
     estimatedHours: 8,
     actualHours: 0
   });
+
+  const hydratedDefaultProjectRef = React.useRef(Boolean(projects[0]?.id));
+  useEffect(() => {
+    if (!hydratedDefaultProjectRef.current && projects.length > 0) {
+      hydratedDefaultProjectRef.current = true;
+      setNewTask(prev => prev.projectId ? prev : {
+        ...prev,
+        projectId: projects[0].id,
+        projectName: projects[0].name
+      });
+    }
+  }, [projects]);
 
   // Productivity KPI Metrics
   const taskMetrics = useMemo(() => {
@@ -226,8 +258,12 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
 
   const handleCreateQuickColumnTask = (e: React.FormEvent, status: TaskStatus) => {
     e.preventDefault();
-    if (!quickTaskTitle.trim()) return;
-    const defaultProject = projects[0];
+    if (!quickTaskTitle.trim()) {
+      toast.warning('Task Title Required', 'Please enter a sprint task title.');
+      return;
+    }
+    const defaultProject =
+      (filterProject !== 'All' ? projects.find(p => p.id === filterProject) : undefined) || projects[0];
     addTask({
       title: quickTaskTitle,
       description: `Task added directly to sprint column: ${status}`,
@@ -238,8 +274,8 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
       assignedTo: currentUser?.fullName || 'Abhinav',
       priority: 'High',
       status: status,
-      startDate: new Date().toISOString().split('T')[0],
-      dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+      startDate: getTodayLocalKey(),
+      dueDate: getTodayLocalKey(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
       estimatedHours: 4,
       actualHours: 0
     });
@@ -251,22 +287,22 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
   const handleSaveEditTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTask) return;
-    const p = projects.find(pr => pr.id === editingTask.projectId);
-    const l = leads.find(le => le.id === editingTask.leadId);
-    const updated = {
+    const p = editingTask.projectId ? projects.find(pr => pr.id === editingTask.projectId) : undefined;
+    const l = editingTask.leadId ? leads.find(le => le.id === editingTask.leadId) : undefined;
+    const updated: Task = {
       ...editingTask,
-      projectName: p ? p.name : editingTask.projectName,
-      clientId: p ? p.clientId : editingTask.clientId,
-      clientName: p ? p.clientName : editingTask.clientName,
-      leadId: l ? l.id : editingTask.leadId,
-      leadName: l ? (l.company || l.name) : editingTask.leadName
+      projectId: p ? p.id : '',
+      projectName: p ? p.name : '',
+      clientId: p ? p.clientId : undefined,
+      clientName: p ? p.clientName : undefined,
+      leadId: l ? l.id : undefined,
+      leadName: l ? (l.company || l.name) : undefined
     };
     updateTask(editingTask.id, updated);
     if (selectedTask?.id === editingTask.id) {
       setSelectedTask(updated);
     }
     setEditingTask(null);
-    toast.success('Task Updated', 'Sprint task modified.');
   };
 
   const handleConfirmDelete = () => {
@@ -363,14 +399,25 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
             >
               Table List
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('workload')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer btn-press ${
+                viewMode === 'workload' ? 'bg-white text-black shadow-xs' : 'text-gray-500 hover:text-black'
+              }`}
+            >
+              Workload
+            </button>
           </div>
 
-          <button
-            onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer btn-press"
-          >
-            <Plus size={15} /> Create Task
-          </button>
+          {canPerformAction('tasks', 'create') && (
+            <button
+              onClick={() => setIsAddModalOpen(true)}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer btn-press"
+            >
+              <Plus size={15} /> Create Task
+            </button>
+          )}
         </div>
       </div>
 
@@ -479,68 +526,75 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
             </button>
 
             {/* Project Filter */}
-            <select
-              value={filterProject}
-              onChange={(e) => setFilterProject(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300 max-w-[170px] truncate"
-            >
-              <option value="All">All Projects ({projects.length})</option>
-              {projects.map(p => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Filter by project"
+                value={filterProject}
+                onChange={(val) => setFilterProject(val)}
+                options={[
+                  { value: 'All', label: `All Projects (${projects.length})` },
+                  ...projects.map(p => ({ value: p.id, label: p.name }))
+                ]}
+              />
+            </div>
 
             {/* Assignee Filter */}
-            <select
-              value={filterAssignee}
-              onChange={(e) => setFilterAssignee(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Assignees</option>
-              <option value="My Tasks">Assigned to Me</option>
-              {dynamicAssignees.map(u => (
-                <option key={u} value={u}>{u}</option>
-              ))}
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Filter by assignee"
+                value={filterAssignee}
+                onChange={(val) => setFilterAssignee(val)}
+                options={[
+                  { value: 'All', label: 'All Assignees' },
+                  { value: 'My Tasks', label: 'Assigned to Me' },
+                  ...dynamicAssignees.map(u => ({ value: u, label: u }))
+                ]}
+              />
+            </div>
 
             {/* Priority Filter */}
-            <select
-              value={filterPriority}
-              onChange={(e) => setFilterPriority(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Priorities</option>
-              <option value="Urgent">Urgent</option>
-              <option value="High">High</option>
-              <option value="Medium">Medium</option>
-              <option value="Low">Low</option>
-            </select>
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by priority"
+                value={filterPriority}
+                onChange={(val) => setFilterPriority(val)}
+                options={[
+                  { value: 'All', label: 'All Priorities' },
+                  { value: 'Urgent', label: 'Urgent' },
+                  { value: 'High', label: 'High' },
+                  { value: 'Medium', label: 'Medium' },
+                  { value: 'Low', label: 'Low' }
+                ]}
+              />
+            </div>
 
-            {/* Status Filter for list mode */}
-            {viewMode === 'list' && (
-              <select
+            {/* Status Filter (visible in both Kanban & List modes) */}
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by task status"
                 value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
-                className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-              >
-                <option value="All">All Statuses</option>
-                {TASK_STATUSES.map(s => (
-                  <option key={s.status} value={s.status}>{s.label}</option>
-                ))}
-              </select>
-            )}
+                onChange={(val) => setFilterStatus(val)}
+                options={[
+                  { value: 'All', label: 'All Statuses' },
+                  ...TASK_STATUSES.map(s => ({ value: s.status, label: s.label }))
+                ]}
+              />
+            </div>
 
             {/* Sorting */}
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="dueDate">Sort: Nearest Due Date</option>
-              <option value="priority">Sort: Highest Priority</option>
-              <option value="hours">Sort: Estimated Hours</option>
-              <option value="recent">Sort: Recently Added</option>
-            </select>
+            <div className="w-44">
+              <CustomSelect
+                ariaLabel="Sort tasks"
+                value={sortBy}
+                onChange={(val) => setSortBy(val as any)}
+                options={[
+                  { value: 'dueDate', label: 'Sort: Nearest Due Date' },
+                  { value: 'priority', label: 'Sort: Highest Priority' },
+                  { value: 'hours', label: 'Sort: Estimated Hours' },
+                  { value: 'recent', label: 'Sort: Recently Added' }
+                ]}
+              />
+            </div>
           </div>
         </div>
 
@@ -591,7 +645,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
 
       {/* Row 3: Kanban Board View */}
       {viewMode === 'kanban' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 overflow-x-auto pb-4">
+        <div className="flex flex-col md:flex-row gap-4 md:overflow-x-auto pb-4 crm-scrollbar">
           {TASK_STATUSES.map((col) => {
             const columnTasks = filteredTasks.filter(t => t.status === col.status);
 
@@ -600,27 +654,31 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                 key={col.status}
                 onDragOver={handleDragOver}
                 onDrop={(e) => handleDrop(e, col.status)}
-                className="bg-gray-50/80 border border-gray-200/70 rounded-2xl p-3 min-w-[240px] flex flex-col justify-between min-h-[520px]"
+                className="bg-gray-50/80 border border-gray-200/70 rounded-2xl p-3 w-full md:w-72 md:shrink-0 flex flex-col justify-between min-h-[180px] md:min-h-[520px]"
               >
                 <div>
                   <div className="flex items-center justify-between mb-3 pb-2 border-b border-gray-200 px-1">
                     <div className="flex items-center gap-2">
                       <h4 className="text-xs font-extrabold text-gray-800">{col.label}</h4>
-                      <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-white text-gray-700 border border-gray-200">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-gray-700 border border-gray-200">
                         {columnTasks.length}
                       </span>
                     </div>
 
-                    <button
-                      onClick={() => {
-                        setQuickAddColumn(col.status);
-                        setQuickTaskTitle('');
-                      }}
-                      className="p-1 rounded-lg text-gray-400 hover:text-black hover:bg-gray-200/60 cursor-pointer"
-                      title={`Add task to ${col.label}`}
-                    >
-                      <Plus size={14} />
-                    </button>
+                    {canPerformAction('tasks', 'create') && (
+                      <button
+                        type="button"
+                        aria-label={`Add task to ${col.label}`}
+                        onClick={() => {
+                          setQuickAddColumn(col.status);
+                          setQuickTaskTitle('');
+                        }}
+                        className="p-1 rounded-lg text-gray-400 hover:text-black hover:bg-gray-200/60 cursor-pointer"
+                        title={`Add task to ${col.label}`}
+                      >
+                        <Plus size={14} />
+                      </button>
+                    )}
                   </div>
 
                   {/* Inline Quick Add Input */}
@@ -692,20 +750,24 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  onClick={() => setEditingTask(task)}
-                                  className="p-1 text-gray-400 hover:text-indigo-600 rounded cursor-pointer btn-press"
-                                  title="Edit Task"
-                                >
-                                  <Edit3 size={13} />
-                                </button>
-                                <button
-                                  onClick={() => setTaskToDelete(task)}
-                                  className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
-                                  title="Delete Task"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                                {canPerformAction('tasks', 'edit') && (
+                                  <button
+                                    onClick={() => setEditingTask(task)}
+                                    className="p-1 text-gray-400 hover:text-indigo-600 rounded cursor-pointer btn-press"
+                                    title="Edit Task"
+                                  >
+                                    <Edit3 size={13} />
+                                  </button>
+                                )}
+                                {canPerformAction('tasks', 'delete') && (
+                                  <button
+                                    onClick={() => setTaskToDelete(task)}
+                                    className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
+                                    title="Delete Task"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
                               </div>
                             </div>
 
@@ -727,31 +789,69 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                             )}
                           </div>
 
-                          <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center justify-between text-[11px] text-gray-500">
-                            <span className="flex items-center gap-1 font-semibold text-gray-700 truncate max-w-[100px]">
-                              <User size={12} className="text-gray-400 shrink-0" />
-                              {(task.assignedTo || 'Unassigned').split(' ')[0]}
-                            </span>
-                            <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                              <span className="flex items-center gap-1 font-mono text-[10px] text-gray-600 bg-gray-50 px-1.5 py-0.5 rounded tabular-nums">
-                                <Clock size={11} className="text-gray-400" />
-                                {task.actualHours}h / {task.estimatedHours}h
+                          <div className="mt-3 pt-2.5 border-t border-gray-100 space-y-2 text-[11px] text-gray-500">
+                            <div className="flex items-center justify-between">
+                              <span className="flex items-center gap-1 font-semibold text-gray-700 truncate max-w-[100px]">
+                                <User size={12} className="text-gray-400 shrink-0" />
+                                {(task.assignedTo || 'Unassigned').split(' ')[0]}
                               </span>
-                              <button
-                                onClick={() => updateTask(task.id, { actualHours: (task.actualHours || 0) + 1 })}
-                                className="px-1.5 py-0.5 text-[9px] font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded cursor-pointer btn-press"
-                                title="Log +1 hour"
-                              >
-                                +1h
-                              </button>
-                              <button
-                                onClick={() => updateTask(task.id, { actualHours: (task.actualHours || 0) + 2 })}
-                                className="px-1.5 py-0.5 text-[9px] font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded cursor-pointer btn-press"
-                                title="Log +2 hours"
-                              >
-                                +2h
-                              </button>
+                              <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                                <span className="flex items-center gap-1 font-mono text-[10px] text-gray-600 bg-gray-50 px-1.5 py-0.5 rounded tabular-nums">
+                                  <Clock size={11} className="text-gray-400" />
+                                  {task.actualHours}h / {task.estimatedHours}h
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Subtract 1 hour from ${task.title}`}
+                                  disabled={(task.actualHours || 0) <= 0}
+                                  onClick={() => updateTask(task.id, { actualHours: Math.max(0, (task.actualHours || 0) - 1) })}
+                                  className="px-1.5 py-0.5 text-[9px] font-bold bg-gray-100 hover:bg-gray-200 disabled:opacity-40 text-gray-700 rounded cursor-pointer btn-press"
+                                  title="Subtract 1 logged hour"
+                                >
+                                  -1h
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Log +1 hour on ${task.title}`}
+                                  onClick={() => {
+                                    const next = (task.actualHours || 0) + 1;
+                                    updateTask(task.id, { actualHours: next });
+                                    toast.info('Time Logged', `${next}h logged on ${task.title}`);
+                                  }}
+                                  className="px-1.5 py-0.5 text-[9px] font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded cursor-pointer btn-press"
+                                  title="Log +1 hour"
+                                >
+                                  +1h
+                                </button>
+                              </div>
                             </div>
+                            {canPerformAction('tasks', 'edit') && (() => {
+                              const idx = TASK_STATUSES.findIndex(s => s.status === task.status);
+                              const prevStage = idx > 0 ? TASK_STATUSES[idx - 1] : null;
+                              const nextStage = idx >= 0 && idx < TASK_STATUSES.length - 1 ? TASK_STATUSES[idx + 1] : null;
+                              return (
+                                <div className="flex items-center justify-between pt-1 border-t border-gray-100" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    disabled={!prevStage}
+                                    onClick={() => prevStage && updateTaskStatus(task.id, prevStage.status)}
+                                    aria-label={prevStage ? `Move "${task.title}" back to ${prevStage.label}` : 'At first column'}
+                                    className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 disabled:opacity-30 text-[10px] font-bold text-gray-700 cursor-pointer"
+                                  >
+                                    &larr; {prevStage ? prevStage.label : ''}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!nextStage}
+                                    onClick={() => nextStage && updateTaskStatus(task.id, nextStage.status)}
+                                    aria-label={nextStage ? `Move "${task.title}" forward to ${nextStage.label}` : 'At final column'}
+                                    className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 disabled:opacity-30 text-[10px] font-bold text-gray-700 cursor-pointer"
+                                  >
+                                    {nextStage ? `${nextStage.label} \u2192` : 'Done'}
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
                       ))
@@ -760,7 +860,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                 </div>
 
                 <div className="mt-4 pt-2 text-center text-[10px] text-gray-400 border-t border-gray-200/50">
-                  Drag & drop to transition stage
+                  Drag, drop, or use stage arrows to move
                 </div>
               </div>
             );
@@ -771,10 +871,19 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
       {/* Row 4: Table List View */}
       {viewMode === 'list' && (
         <div className="bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="responsive-table overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider">
                 <tr>
+                  <th className="py-3.5 pl-4 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all tasks"
+                      checked={filteredTasks.length > 0 && selectedTaskIds.length === filteredTasks.length}
+                      onChange={(e) => setSelectedTaskIds(e.target.checked ? filteredTasks.map(t => t.id) : [])}
+                      className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                    />
+                  </th>
                   <th className="py-3.5 px-5">Task Title</th>
                   <th className="py-3.5 px-4">Project & Client</th>
                   <th className="py-3.5 px-4">Assigned Engineer</th>
@@ -788,7 +897,7 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
               <tbody className="divide-y divide-gray-100 text-gray-700">
                 {filteredTasks.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
+                    <td colSpan={9} className="py-12 text-center text-gray-400 text-xs">
                       No tasks found matching the search and filter criteria.
                     </td>
                   </tr>
@@ -803,6 +912,15 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                           : 'hover:bg-gray-50/80 border-transparent'
                       }`}
                     >
+                      <td className="py-3.5 pl-4" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select task ${task.title}`}
+                          checked={selectedTaskIds.includes(task.id)}
+                          onChange={(e) => setSelectedTaskIds(prev => e.target.checked ? [...prev, task.id] : prev.filter(id => id !== task.id))}
+                          className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3.5 px-5">
                         <div className="font-extrabold text-gray-900 text-xs group-hover:text-indigo-600 transition-colors">{task.title}</div>
                         {task.description && (
@@ -837,15 +955,15 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                       </td>
 
                       <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
-                        <select
-                          value={task.status}
-                          onChange={(e) => updateTaskStatus(task.id, e.target.value as TaskStatus)}
-                          className="text-xs font-bold px-2.5 py-1 rounded-xl bg-gray-100 border border-gray-200/60 outline-none cursor-pointer hover:border-gray-300"
-                        >
-                          {TASK_STATUSES.map(s => (
-                            <option key={s.status} value={s.status}>{s.label}</option>
-                          ))}
-                        </select>
+                        <div className="w-32">
+                          <CustomSelect
+                            ariaLabel={`Status for ${task.title}`}
+                            value={task.status}
+                            onChange={(val) => updateTaskStatus(task.id, val as TaskStatus)}
+                            buttonClassName="py-1 px-2.5 text-xs bg-gray-100 border-gray-200/60"
+                            options={TASK_STATUSES.map(s => ({ value: s.status, label: s.label }))}
+                          />
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -869,20 +987,24 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
 
                       <td className="py-3.5 px-5 text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => setEditingTask(task)}
-                            className="p-1 text-gray-400 hover:text-black rounded cursor-pointer btn-press"
-                            title="Edit Task"
-                          >
-                            <Edit3 size={13} />
-                          </button>
-                          <button
-                            onClick={() => setTaskToDelete(task)}
-                            className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
-                            title="Delete Task"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canPerformAction('tasks', 'edit') && (
+                            <button
+                              onClick={() => setEditingTask(task)}
+                              className="p-1 text-gray-400 hover:text-black rounded cursor-pointer btn-press"
+                              title="Edit Task"
+                            >
+                              <Edit3 size={13} />
+                            </button>
+                          )}
+                          {canPerformAction('tasks', 'delete') && (
+                            <button
+                              onClick={() => setTaskToDelete(task)}
+                              className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
+                              title="Delete Task"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -894,38 +1016,124 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
         </div>
       )}
 
-      {/* Row 5: 360° Task Details Drawer */}
-      <AnimatePresence>
-        {currentSelectedTask && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, x: 400 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 400 }}
-              className="bg-white w-full max-w-2xl h-full shadow-2xl overflow-y-auto flex flex-col p-6 sm:p-8 justify-between"
-            >
-              <div>
-                {/* Header */}
-                <div className="flex items-start justify-between pb-5 border-b border-gray-100">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded ${
-                        currentSelectedTask.priority === 'Urgent' ? 'bg-rose-100 text-rose-800' :
-                        currentSelectedTask.priority === 'High' ? 'bg-amber-100 text-amber-800' :
-                        'bg-gray-100 text-gray-700'
-                      }`}>
-                        {currentSelectedTask.priority}
-                      </span>
-                      <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                        currentSelectedTask.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' :
-                        currentSelectedTask.status === 'IN PROGRESS' ? 'bg-indigo-100 text-indigo-800' :
-                        currentSelectedTask.status === 'BLOCKED' ? 'bg-rose-100 text-rose-800' :
-                        'bg-gray-100 text-gray-700'
-                      }`}>
-                        {currentSelectedTask.status}
-                      </span>
+      {/* Row 4B: Team Workload & Capacity Matrix */}
+      {viewMode === 'workload' && (() => {
+        const assigneeNames = Array.from(new Set([
+          ...teamMembers.map(m => m.fullName),
+          ...filteredTasks.map(t => t.assignedTo || 'Unassigned')
+        ])).filter(Boolean);
+
+        const workloadRows = assigneeNames.map(name => {
+          const personTasks = filteredTasks.filter(t => (t.assignedTo || 'Unassigned') === name);
+          const active = personTasks.filter(t => t.status !== 'COMPLETED');
+          const completed = personTasks.filter(t => t.status === 'COMPLETED');
+          const blocked = active.filter(t => t.status === 'BLOCKED');
+          const overdue = active.filter(t => {
+            if (!t.dueDate) return false;
+            const d = diffCalendarDays(t.dueDate);
+            return d !== null && d < 0;
+          });
+          const estHours = active.reduce((s, t) => s + (t.estimatedHours || 0), 0);
+          const loggedHours = active.reduce((s, t) => s + (t.actualHours || 0), 0);
+          const utilization = estHours > 0 ? Math.min(100, Math.round((loggedHours / estHours) * 100)) : 0;
+          return { name, total: personTasks.length, activeCount: active.length, completedCount: completed.length, blockedCount: blocked.length, overdueCount: overdue.length, estHours, loggedHours, utilization };
+        }).sort((a, b) => b.activeCount - a.activeCount);
+
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {workloadRows.map(row => (
+              <div key={row.name} className="bg-white rounded-3xl p-5 border border-gray-100 shadow-sm space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-black text-[#CCFF00] font-extrabold text-xs flex items-center justify-center">
+                      {row.name.slice(0, 2).toUpperCase()}
                     </div>
-                    <h2 className="text-xl font-extrabold text-gray-900">{currentSelectedTask.title}</h2>
+                    <div>
+                      <h4 className="font-extrabold text-sm text-gray-900">{row.name}</h4>
+                      <span className="text-[11px] text-gray-500">{row.activeCount} active • {row.completedCount} done</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterAssignee(row.name);
+                      setViewMode('list');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-[10px] font-bold text-gray-800 cursor-pointer"
+                  >
+                    Filter Tasks
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                  <div className="bg-indigo-50/70 rounded-xl p-2">
+                    <div className="font-black text-indigo-700 tabular-nums">{row.activeCount}</div>
+                    <div className="text-[10px] text-indigo-600 font-semibold">Open</div>
+                  </div>
+                  <div className={`rounded-xl p-2 ${row.overdueCount > 0 ? 'bg-rose-50 text-rose-700' : 'bg-gray-50 text-gray-500'}`}>
+                    <div className="font-black tabular-nums">{row.overdueCount}</div>
+                    <div className="text-[10px] font-semibold">Overdue</div>
+                  </div>
+                  <div className={`rounded-xl p-2 ${row.blockedCount > 0 ? 'bg-amber-50 text-amber-800' : 'bg-gray-50 text-gray-500'}`}>
+                    <div className="font-black tabular-nums">{row.blockedCount}</div>
+                    <div className="text-[10px] font-semibold">Blocked</div>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-gray-600">
+                    <span>Sprint Hours Burn</span>
+                    <span className="font-mono tabular-nums">{row.loggedHours}h / {row.estHours}h ({row.utilization}%)</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-gray-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${row.estHours > 40 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+                      style={{ width: `${row.utilization}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
+
+      {/* Row 5: 360° Task Details Drawer */}
+      {currentSelectedTask && (
+        <NativeModal
+          isOpen={Boolean(currentSelectedTask)}
+          onClose={() => setSelectedTask(null)}
+          variant="drawer"
+          titleId="task-drawer-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, x: 400 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="bg-white w-full max-w-2xl h-full shadow-2xl overflow-y-auto crm-scrollbar flex flex-col p-5 sm:p-8 justify-between"
+          >
+            <div>
+              {/* Header */}
+              <div className="flex items-start justify-between pb-5 border-b border-gray-100">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded ${
+                      currentSelectedTask.priority === 'Urgent' ? 'bg-rose-100 text-rose-800' :
+                      currentSelectedTask.priority === 'High' ? 'bg-amber-100 text-amber-800' :
+                      'bg-gray-100 text-gray-700'
+                    }`}>
+                      {currentSelectedTask.priority}
+                    </span>
+                    <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded-full ${
+                      currentSelectedTask.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' :
+                      currentSelectedTask.status === 'IN PROGRESS' ? 'bg-indigo-100 text-indigo-800' :
+                      currentSelectedTask.status === 'BLOCKED' ? 'bg-rose-100 text-rose-800' :
+                      'bg-gray-100 text-gray-700'
+                    }`}>
+                      {currentSelectedTask.status}
+                    </span>
+                  </div>
+                  <h2 id="task-drawer-title" className="text-xl font-extrabold text-gray-900">{currentSelectedTask.title}</h2>
                     <span className="text-xs text-gray-400">
                       Project: <strong className="text-gray-700">{currentSelectedTask.projectName || 'Internal AGX'}</strong> • Assignee: <strong>{currentSelectedTask.assignedTo}</strong>
                     </span>
@@ -1041,45 +1249,196 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                 </div>
 
                 {/* Scope & Description */}
-                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100">
+                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 mb-5">
                   <h4 className="font-bold text-gray-900 text-xs mb-2">Acceptance Criteria & Scope</h4>
                   <p className="text-gray-700 text-xs leading-relaxed">
                     {currentSelectedTask.description || 'No detailed scope description provided for this deliverable.'}
                   </p>
                 </div>
+
+                {/* Subtasks Checklist */}
+                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 mb-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-gray-900 text-xs">
+                      Subtasks Checklist ({(currentSelectedTask.subtasks || []).filter(s => s.done).length}/{(currentSelectedTask.subtasks || []).length})
+                    </h4>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(currentSelectedTask.subtasks || []).length === 0 ? (
+                      <p className="text-[11px] text-gray-400 italic">Break down deliverables into checkable subtasks below.</p>
+                    ) : (
+                      (currentSelectedTask.subtasks || []).map(sub => (
+                        <div key={sub.id} className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-gray-200/70">
+                          <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={sub.done}
+                              onChange={() => {
+                                const nextSubs = (currentSelectedTask.subtasks || []).map(s => s.id === sub.id ? { ...s, done: !s.done } : s);
+                                updateTask(currentSelectedTask.id, { subtasks: nextSubs });
+                                setSelectedTask({ ...currentSelectedTask, subtasks: nextSubs });
+                              }}
+                              className="w-3.5 h-3.5 rounded accent-black cursor-pointer shrink-0"
+                            />
+                            <span className={`text-xs truncate ${sub.done ? 'line-through text-gray-400' : 'text-gray-800 font-medium'}`}>
+                              {sub.title}
+                            </span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextSubs = (currentSelectedTask.subtasks || []).filter(s => s.id !== sub.id);
+                              updateTask(currentSelectedTask.id, { subtasks: nextSubs });
+                              setSelectedTask({ ...currentSelectedTask, subtasks: nextSubs });
+                            }}
+                            className="p-1 text-gray-400 hover:text-rose-600 cursor-pointer"
+                            title="Remove subtask"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={newSubtaskTitle}
+                      onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                      placeholder="Add a subtask step..."
+                      className="flex-1 bg-white border border-gray-200 rounded-xl px-3 py-1.5 text-xs outline-none focus:border-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newSubtaskTitle.trim()) return;
+                        const nextSubs = [
+                          ...(currentSelectedTask.subtasks || []),
+                          { id: `sub-${Date.now()}`, title: newSubtaskTitle.trim(), done: false }
+                        ];
+                        updateTask(currentSelectedTask.id, { subtasks: nextSubs });
+                        setSelectedTask({ ...currentSelectedTask, subtasks: nextSubs });
+                        setNewSubtaskTitle('');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-black text-white font-bold text-xs cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
+
+                {/* Task Comments */}
+                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 space-y-3">
+                  <h4 className="font-bold text-gray-900 text-xs">
+                    Team Discussion & Updates ({(currentSelectedTask.comments || []).length})
+                  </h4>
+                  <div className="space-y-2 max-h-44 overflow-y-auto">
+                    {(currentSelectedTask.comments || []).length === 0 ? (
+                      <p className="text-[11px] text-gray-400 italic">No comments posted yet.</p>
+                    ) : (
+                      (currentSelectedTask.comments || []).map(cm => (
+                        <div key={cm.id} className="bg-white p-2.5 rounded-xl border border-gray-200/70 space-y-1">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="font-bold text-gray-900">{cm.author}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-gray-400 font-mono">
+                                {new Date(cm.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextComments = (currentSelectedTask.comments || []).filter(c => c.id !== cm.id);
+                                  updateTask(currentSelectedTask.id, { comments: nextComments });
+                                  setSelectedTask({ ...currentSelectedTask, comments: nextComments });
+                                }}
+                                className="text-gray-400 hover:text-rose-600 cursor-pointer"
+                                title="Delete comment"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            </div>
+                          </div>
+                          <p className="text-xs text-gray-700 leading-relaxed">{cm.text}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newTaskComment}
+                      onChange={(e) => setNewTaskComment(e.target.value)}
+                      placeholder="Write a status comment or handoff note..."
+                      className="flex-1 bg-white border border-gray-200 rounded-xl px-3 py-1.5 text-xs outline-none focus:border-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newTaskComment.trim()) return;
+                        const nextComments = [
+                          ...(currentSelectedTask.comments || []),
+                          {
+                            id: `cm-${Date.now()}`,
+                            author: currentUser?.fullName || 'AGX Team',
+                            text: newTaskComment.trim(),
+                            createdAt: new Date().toISOString()
+                          }
+                        ];
+                        updateTask(currentSelectedTask.id, { comments: nextComments });
+                        setSelectedTask({ ...currentSelectedTask, comments: nextComments });
+                        setNewTaskComment('');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-black text-white font-bold text-xs cursor-pointer"
+                    >
+                      Post
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Drawer Footer */}
               <div className="pt-4 border-t border-gray-100 flex items-center justify-between">
+                {canPerformAction('tasks', 'delete') ? (
+                  <button
+                    onClick={() => setTaskToDelete(currentSelectedTask)}
+                    className="text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 size={14} /> Delete Task
+                  </button>
+                ) : <span />}
                 <button
-                  onClick={() => setTaskToDelete(currentSelectedTask)}
-                  className="text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 size={14} /> Delete Task
-                </button>
-                <button
+                  type="button"
                   onClick={() => setSelectedTask(null)}
                   className="px-4 py-2 bg-black text-white font-bold text-xs rounded-xl hover:bg-gray-800 cursor-pointer"
                 >
                   Close Drawer
                 </button>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+          </motion.div>
+        </NativeModal>
+      )}
 
       {/* Add Task Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={isAddModalOpen}
+          onClose={() => setIsAddModalOpen(false)}
+          titleId="add-task-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Create Operational Task</h3>
-              <button onClick={() => setIsAddModalOpen(false)} className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer">
+              <h3 id="add-task-modal-title" className="font-extrabold text-lg text-gray-900">Create Operational Task</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsAddModalOpen(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -1100,84 +1459,76 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Related Project</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Related Project"
                     value={newTask.projectId}
-                    onChange={(e) => {
-                      const p = projects.find(pr => pr.id === e.target.value);
-                      setNewTask({ ...newTask, projectId: e.target.value, projectName: p ? p.name : '' });
+                    onChange={(val) => {
+                      const p = projects.find(pr => pr.id === val);
+                      setNewTask({ ...newTask, projectId: val, projectName: p ? p.name : '' });
                     }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="">-- No Specific Project --</option>
-                    {projects.map(p => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: '', label: '-- No Specific Project --' },
+                      ...projects.map(p => ({ value: p.id, label: p.name }))
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Linked Lead / Opportunity</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Linked Lead"
                     value={newTask.leadId || ''}
-                    onChange={(e) => setNewTask({ ...newTask, leadId: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="">-- None (Project / Direct Task) --</option>
-                    {leads.map(l => (
-                      <option key={l.id} value={l.id}>{l.company || l.name} ({l.status})</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewTask({ ...newTask, leadId: val })}
+                    options={[
+                      { value: '', label: '-- None (Project / Direct Task) --' },
+                      ...leads.map(l => ({ value: l.id, label: `${l.company || l.name} (${l.status})` }))
+                    ]}
+                  />
                 </div>
               </div>
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Assigned Staff</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Assigned Staff"
                   value={newTask.assignedTo}
-                  onChange={(e) => setNewTask({ ...newTask, assignedTo: e.target.value })}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                >
-                  {dynamicAssignees.map(u => (
-                    <option key={u} value={u}>{u}</option>
-                  ))}
-                </select>
+                  onChange={(val) => setNewTask({ ...newTask, assignedTo: val })}
+                  options={dynamicAssignees}
+                />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Priority</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Task Priority"
                     value={newTask.priority}
-                    onChange={(e) => setNewTask({ ...newTask, priority: e.target.value as Priority })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Low">Low</option>
-                    <option value="Medium">Medium</option>
-                    <option value="High">High</option>
-                    <option value="Urgent">Urgent</option>
-                  </select>
+                    onChange={(val) => setNewTask({ ...newTask, priority: val as Priority })}
+                    options={['Low', 'Medium', 'High', 'Urgent']}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Due Date</label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Due Date"
                     value={newTask.dueDate}
-                    onChange={(e) => setNewTask({ ...newTask, dueDate: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                    onChange={(val) => setNewTask({ ...newTask, dueDate: val })}
                   />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Est. Hours</label>
                   <input
                     type="number"
+                    min="0"
+                    step="0.5"
                     value={newTask.estimatedHours}
-                    onChange={(e) => setNewTask({ ...newTask, estimatedHours: Number(e.target.value) })}
+                    onChange={(e) => setNewTask({ ...newTask, estimatedHours: Math.max(0, Number(e.target.value) || 0) })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block font-bold text-gray-700 mb-1">Description & Acceptance Criteria</label>
+                <label className="block font-bold text-gray-700 mb-1">Description &amp; Acceptance Criteria</label>
                 <textarea
                   rows={3}
                   value={newTask.description}
@@ -1204,20 +1555,30 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Edit Task Modal */}
       {editingTask && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(editingTask)}
+          onClose={() => setEditingTask(null)}
+          titleId="edit-task-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Edit Task</h3>
-              <button onClick={() => setEditingTask(null)} className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer">
+              <h3 id="edit-task-modal-title" className="font-extrabold text-lg text-gray-900">Edit Task</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setEditingTask(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -1234,53 +1595,97 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Assigned Staff</label>
-                  <select
-                    value={editingTask.assignedTo}
-                    onChange={(e) => setEditingTask({ ...editingTask, assignedTo: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicAssignees.map(u => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
+                  <label className="block font-bold text-gray-700 mb-1">Related Project</label>
+                  <CustomSelect
+                    ariaLabel="Related Project"
+                    value={editingTask.projectId || ''}
+                    onChange={(val) => {
+                      const p = val ? projects.find(pr => pr.id === val) : undefined;
+                      setEditingTask({
+                        ...editingTask,
+                        projectId: val,
+                        projectName: p ? p.name : '',
+                        clientId: p ? p.clientId : undefined,
+                        clientName: p ? p.clientName : undefined
+                      });
+                    }}
+                    options={[
+                      { value: '', label: '-- No Specific Project --' },
+                      ...projects.map(p => ({ value: p.id, label: p.name }))
+                    ]}
+                  />
                 </div>
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Status</label>
-                  <select
-                    value={editingTask.status}
-                    onChange={(e) => setEditingTask({ ...editingTask, status: e.target.value as TaskStatus })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {TASK_STATUSES.map(s => (
-                      <option key={s.status} value={s.status}>{s.label}</option>
-                    ))}
-                  </select>
+                  <label className="block font-bold text-gray-700 mb-1">Related Lead / Prospect (Optional)</label>
+                  <CustomSelect
+                    ariaLabel="Related Lead"
+                    value={editingTask.leadId || ''}
+                    onChange={(val) => {
+                      const l = val ? leads.find(le => le.id === val) : undefined;
+                      setEditingTask({
+                        ...editingTask,
+                        leadId: val || undefined,
+                        leadName: l ? (l.company || l.name) : undefined
+                      });
+                    }}
+                    options={[
+                      { value: '', label: '-- No Linked Lead --' },
+                      ...leads.map(l => ({ value: l.id, label: l.company || l.name }))
+                    ]}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Due Date</label>
+                <CustomDatePicker
+                  ariaLabel="Due Date"
+                  value={editingTask.dueDate ? editingTask.dueDate.split('T')[0] : ''}
+                  onChange={(val) => setEditingTask({ ...editingTask, dueDate: val })}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Assigned Staff</label>
+                  <CustomSelect
+                    ariaLabel="Assigned Staff"
+                    value={editingTask.assignedTo}
+                    onChange={(val) => setEditingTask({ ...editingTask, assignedTo: val })}
+                    options={dynamicAssignees}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Status</label>
+                  <CustomSelect
+                    ariaLabel="Task Status"
+                    value={editingTask.status}
+                    onChange={(val) => setEditingTask({ ...editingTask, status: val as TaskStatus })}
+                    options={TASK_STATUSES.map(s => ({ value: s.status, label: s.label }))}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Priority</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Task Priority"
                     value={editingTask.priority}
-                    onChange={(e) => setEditingTask({ ...editingTask, priority: e.target.value as Priority })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Low">Low</option>
-                    <option value="Medium">Medium</option>
-                    <option value="High">High</option>
-                    <option value="Urgent">Urgent</option>
-                  </select>
+                    onChange={(val) => setEditingTask({ ...editingTask, priority: val as Priority })}
+                    options={['Low', 'Medium', 'High', 'Urgent']}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Est. Hours</label>
                   <input
                     type="number"
+                    min="0"
+                    step="0.5"
                     value={editingTask.estimatedHours}
-                    onChange={(e) => setEditingTask({ ...editingTask, estimatedHours: Number(e.target.value) })}
+                    onChange={(e) => setEditingTask({ ...editingTask, estimatedHours: Math.max(0, Number(e.target.value) || 0) })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
                   />
                 </div>
@@ -1288,8 +1693,10 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
                   <label className="block font-bold text-gray-700 mb-1">Actual Hours</label>
                   <input
                     type="number"
+                    min="0"
+                    step="0.5"
                     value={editingTask.actualHours}
-                    onChange={(e) => setEditingTask({ ...editingTask, actualHours: Number(e.target.value) })}
+                    onChange={(e) => setEditingTask({ ...editingTask, actualHours: Math.max(0, Number(e.target.value) || 0) })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
                   />
                 </div>
@@ -1322,12 +1729,17 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Delete Task Confirmation */}
       {taskToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(taskToDelete)}
+          onClose={() => setTaskToDelete(null)}
+          titleId="delete-task-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -1336,19 +1748,21 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
-            <h3 className="font-extrabold text-base text-gray-900 mb-1">Delete Task?</h3>
+            <h3 id="delete-task-modal-title" className="font-extrabold text-base text-gray-900 mb-1">Delete Task?</h3>
             <p className="text-xs text-gray-500 mb-5">
               Are you sure you want to permanently remove <strong>{taskToDelete.title}</strong>?
             </p>
 
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setTaskToDelete(null)}
                 className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDelete}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer"
               >
@@ -1356,8 +1770,27 @@ export const TasksView: React.FC<TasksViewProps> = ({ store, onNavigate, initial
               </button>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
+      <BatchActionBar
+        selectedCount={selectedTaskIds.length}
+        entityLabel="task(s)"
+        busy={batchBusy}
+        statusOptions={canPerformAction('tasks', 'edit') ? TASK_STATUSES.map(s => ({ label: s.label, value: s.status })) : undefined}
+        onApplyStatus={async (st) => {
+          setBatchBusy(true);
+          await batchMutateRecords('tasks', selectedTaskIds, 'update', { status: st });
+          setSelectedTaskIds([]);
+          setBatchBusy(false);
+        }}
+        onDeleteSelected={canPerformAction('tasks', 'delete') ? async () => {
+          setBatchBusy(true);
+          await batchMutateRecords('tasks', selectedTaskIds, 'delete');
+          setSelectedTaskIds([]);
+          setBatchBusy(false);
+        } : undefined}
+        onClearSelection={() => setSelectedTaskIds([])}
+      />
     </div>
   );
 };

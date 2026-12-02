@@ -15,12 +15,12 @@ export default defineConfig(({ mode }) => {
             configure: (proxy, _options) => {
               proxy.on('error', (_err, _req, res: any) => {
                 if (res && !res.headersSent && typeof res.writeHead === 'function') {
-                  res.writeHead(200, { 'Content-Type': 'application/json' });
+                  res.writeHead(503, { 'Content-Type': 'application/json' });
                   res.end(JSON.stringify({
-                    success: true,
+                    success: false,
                     deferred: true,
                     offline: true,
-                    notice: 'Backend sync deferred (running in resilient local mode)'
+                    error: 'Backend API server is unreachable (running in offline local mode)'
                   }));
                 }
               });

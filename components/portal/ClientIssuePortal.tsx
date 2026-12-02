@@ -7,9 +7,11 @@ import {
   Copy, ChevronRight, Download, Check
 } from 'lucide-react';
 import { crmService } from '../../lib/crmService';
+import { buildSigningUrl, downloadSignedAgreementPdf } from '../../lib/agreementPdf';
+import { AGX_BRAND } from '../../lib/pdfTemplates';
 import {
   Project, Client, ProjectMilestone, Invoice, ProjectIssue,
-  IssueType, IssuePriority, IssueStatus, DocumentItem
+  IssueType, IssuePriority, IssueStatus, DocumentItem, Agreement
 } from '../../types/crm';
 
 import {
@@ -18,6 +20,10 @@ import {
   AgxPetalyxBrand,
   GatewayType,
 } from '../ui/CherryBlossomBackdrop';
+import { CustomSelect } from '../ui/CustomSelect';
+import { NativeModal } from '../ui/NativeModal';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { toast } from '../../lib/toastStore';
 
 interface ClientIssuePortalProps {
   onBackToWebsite?: () => void;
@@ -74,6 +80,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
     invoices: Invoice[];
     issues: ProjectIssue[];
     documents?: DocumentItem[];
+    agreements?: Agreement[];
   } | null>(null);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -101,6 +108,8 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
   const [trackerSearch, setTrackerSearch] = useState('');
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<string | null>(null);
   const [selectedIssueDetail, setSelectedIssueDetail] = useState<ProjectIssue | null>(null);
+  const [reopenTargetIssueId, setReopenTargetIssueId] = useState<string | null>(null);
+  const [isReopening, setIsReopening] = useState(false);
 
   // File Upload Handling
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -186,6 +195,12 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
   const handleSignOutPortal = () => {
     setToken('');
     setPortalData(null);
+    setTrackerFilter('all');
+    setTrackerSearch('');
+    setActiveTab('issues');
+    setSelectedIssueDetail(null);
+    setLastSubmittedTicket(null);
+    setIssueViewMode('list');
     try {
       localStorage.removeItem('agx_active_portal_token');
     } catch (_) {}
@@ -215,11 +230,13 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
     setUploadingFiles(true);
     for (const file of files) {
       if (file.size > 10 * 1024 * 1024) {
-        alert(`"${file.name}" exceeds the maximum limit of 10MB.`);
+        toast.error('File Too Large', `"${file.name}" exceeds the maximum limit of 10MB.`);
         continue;
       }
       try {
-        const { publicUrl, error } = await crmService.uploadAttachment('crm-attachments', file);
+        const { publicUrl, error } = await crmService.uploadAttachment('crm-attachments', file, undefined, {
+          'x-portal-token': token
+        });
         if (publicUrl) {
           setAttachments(prev => [...prev, publicUrl].slice(0, 5));
           continue;
@@ -233,35 +250,40 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
 
       // If storage upload fails, compress image client-side to thumbnail to prevent DB bloat
       if (file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const img = new Image();
-          img.onload = () => {
-            const canvas = document.createElement('canvas');
-            const maxDim = 800;
-            let width = img.width;
-            let height = img.height;
-            if (width > maxDim || height > maxDim) {
-              if (width > height) {
-                height = Math.round((height * maxDim) / width);
-                width = maxDim;
-              } else {
-                width = Math.round((width * maxDim) / height);
-                height = maxDim;
+        await new Promise<void>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = (event) => {
+            const img = new Image();
+            img.onload = () => {
+              const canvas = document.createElement('canvas');
+              const maxDim = 800;
+              let width = img.width;
+              let height = img.height;
+              if (width > maxDim || height > maxDim) {
+                if (width > height) {
+                  height = Math.round((height * maxDim) / width);
+                  width = maxDim;
+                } else {
+                  width = Math.round((width * maxDim) / height);
+                  height = maxDim;
+                }
               }
-            }
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx?.drawImage(img, 0, 0, width, height);
-            const compressed = canvas.toDataURL('image/jpeg', 0.6);
-            setAttachments(prev => [...prev, compressed].slice(0, 5));
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext('2d');
+              ctx?.drawImage(img, 0, 0, width, height);
+              const compressed = canvas.toDataURL('image/jpeg', 0.6);
+              setAttachments(prev => [...prev, compressed].slice(0, 5));
+              resolve();
+            };
+            img.onerror = () => resolve();
+            img.src = event.target?.result as string;
           };
-          img.src = event.target?.result as string;
-        };
-        reader.readAsDataURL(file);
+          reader.onerror = () => resolve();
+          reader.readAsDataURL(file);
+        });
       } else {
-        alert(`Could not upload ${file.name}. Please ensure your file format is supported.`);
+        toast.error('Unsupported File', `Could not upload ${file.name}. Please ensure your file format is supported.`);
       }
     }
     setUploadingFiles(false);
@@ -273,7 +295,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
 
   const handleVerifyTicket = async (issueId: string) => {
     try {
-      await crmService.updateIssue(issueId, { status: 'CLOSED' });
+      await crmService.updatePortalIssueStatus(token, issueId, 'CLOSED');
       setPortalData(prev => {
         if (!prev) return null;
         return {
@@ -281,39 +303,46 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
           issues: prev.issues.map(iss => iss.id === issueId ? { ...iss, status: 'CLOSED' as const } : iss)
         };
       });
+      toast.success('Ticket Closed', 'Thank you for verifying the resolution.');
     } catch (err) {
       console.warn('Error closing issue:', err);
+      toast.error('Action Failed', 'Could not update ticket status. Please try again.');
     }
   };
 
-  const handleReopenTicket = async (issueId: string) => {
-    const reason = window.prompt('Please describe what is still not working or why this ticket is being reopened:');
-    if (!reason || !reason.trim()) return;
+  const handleReopenTicket = (issueId: string) => {
+    setReopenTargetIssueId(issueId);
+  };
 
+  const submitReopenTicket = async (reason?: string) => {
+    if (!reopenTargetIssueId || !reason || !reason.trim()) return;
+    setIsReopening(true);
     try {
-      const issue = portalData?.issues.find(i => i.id === issueId);
+      const issue = portalData?.issues.find(i => i.id === reopenTargetIssueId);
       const updatedNotes = issue?.resolutionNotes
         ? `${issue.resolutionNotes}\n\n[Reopened by Client]: ${reason.trim()}`
         : `[Reopened by Client]: ${reason.trim()}`;
 
-      await crmService.updateIssue(issueId, {
-        status: 'REPORTED',
-        resolutionNotes: updatedNotes
-      });
+      await crmService.updatePortalIssueStatus(token, reopenTargetIssueId, 'REPORTED', updatedNotes);
 
       setPortalData(prev => {
         if (!prev) return null;
         return {
           ...prev,
-          issues: prev.issues.map(iss => iss.id === issueId ? {
+          issues: prev.issues.map(iss => iss.id === reopenTargetIssueId ? {
             ...iss,
             status: 'REPORTED' as const,
             resolutionNotes: updatedNotes
           } : iss)
         };
       });
+      toast.info('Ticket Reopened', 'Your feedback has been routed back to the delivery team.');
+      setReopenTargetIssueId(null);
     } catch (err) {
       console.warn('Error reopening issue:', err);
+      toast.error('Reopen Failed', 'Could not reopen ticket. Please check your connection.');
+    } finally {
+      setIsReopening(false);
     }
   };
 
@@ -322,7 +351,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
     e.preventDefault();
     if (!portalData) return;
     if (!title.trim() || !description.trim() || !reporterName.trim() || !reporterEmail.trim()) {
-      alert('Please fill in all required fields (Title, Description, Name, Email).');
+      toast.error('Missing Required Fields', 'Please fill in Title, Description, Your Name, and Email.');
       return;
     }
 
@@ -330,7 +359,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
 
     try {
       const ticketNumber = `ISSUE-${Math.floor(100 + Math.random() * 900)}`;
-      const newIssue = await crmService.createIssue({
+      const newIssue = await crmService.createPortalIssue(token, {
         projectId: portalData.project.id,
         projectName: portalData.project.name,
         clientId: portalData.client.id,
@@ -346,25 +375,19 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
         attachments: attachments.length > 0 ? attachments : undefined
       });
 
-      // Update local state immediately
+      // Update local state immediately (server endpoint already inserts staff notification)
       setPortalData(prev => prev ? { ...prev, issues: [newIssue, ...prev.issues] } : prev);
       setLastSubmittedTicket(newIssue);
-
-      // Trigger Staff Alert
-      crmService.createNotification({
-        title: `Client Portal Ticket #${ticketNumber}`,
-        message: `${reporterName.trim()} reported "${title.trim()}" for ${portalData.project.name}`,
-        type: priority === 'Critical' ? 'urgent' : 'system'
-      }).catch(() => {});
 
       // Clear Form
       setTitle('');
       setDescription('');
       setAttachments([]);
       setIssueViewMode('list');
+      toast.success(`Ticket #${ticketNumber} Submitted`, 'Our engineering team has been notified.');
     } catch (err: any) {
       console.warn('Submit issue error:', err);
-      alert('Failed to submit issue. Please check your connection and try again.');
+      toast.error('Submission Failed', 'Failed to submit issue. Please check your connection and try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -382,7 +405,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
         issue.reporterName.toLowerCase().includes(q);
 
       if (!matchesSearch) return false;
-      if (trackerFilter === 'open') return issue.status === 'REPORTED' || issue.status === 'IN PROGRESS';
+      if (trackerFilter === 'open') return issue.status === 'REPORTED' || issue.status === 'IN REVIEW' || issue.status === 'IN PROGRESS';
       if (trackerFilter === 'resolved') return issue.status === 'RESOLVED' || issue.status === 'CLOSED';
       return true;
     });
@@ -424,7 +447,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
   // Gate Screen: Invalid or Missing Token (Petalyx Cherry Blossom Theme)
   if (!portalData) {
     return (
-      <div className="petalyx-theme min-h-screen w-full relative flex flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#e9eee0] text-[#121410] selection:bg-[#b4cd52] selection:text-[#121410]">
+      <div className="petalyx-theme min-h-dvh w-full relative flex flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#e9eee0] text-[#121410] selection:bg-[#b4cd52] selection:text-[#121410]">
         <CherryBlossomBackdrop petalCount={14} variant="day" showGlassSquares />
 
         <AuthGatewayHeader
@@ -532,7 +555,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
   const roadmapPct = milestones.length > 0 ? Math.round((completedMilestones / milestones.length) * 100) : (project.progress || 0);
 
   return (
-    <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-between font-sans selection:bg-[#CCFF00] selection:text-black">
+    <div className="min-h-dvh bg-[#070709] text-white flex flex-col justify-between font-sans selection:bg-[#CCFF00] selection:text-black">
       {/* Top Header */}
       <header className="bg-[#0D1017]/95 backdrop-blur-xl border-b border-white/10 sticky top-0 z-40">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
@@ -623,11 +646,50 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
           </div>
         </div>
 
-        {/* 3 Core Navigation Tabs */}
-        <div className="flex items-center gap-2 border-b border-white/10 pb-2">
+        {/* Pending Onboarding Signature Callout */}
+        {(() => {
+          const pendingAgr = (portalData?.agreements || []).find((a) => {
+            const cSigner = a.signers?.find((s) => s.roleId !== 'agx' && s.signingToken);
+            return cSigner && cSigner.status !== 'Signed' && cSigner.status !== 'Declined' && !['Signed', 'Voided', 'Cancelled', 'Declined'].includes(a.status);
+          });
+          const pendingSigner = pendingAgr?.signers?.find((s) => s.roleId !== 'agx' && s.signingToken);
+          if (!pendingAgr || !pendingSigner?.signingToken) return null;
+          return (
+            <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-[#CCFF00]/15 via-emerald-500/10 to-transparent border border-[#CCFF00]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-[#CCFF00] text-black flex items-center justify-center shrink-0">
+                  <ShieldCheck size={20} />
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#CCFF00] font-bold block">
+                    Action Needed • Client Onboarding
+                  </span>
+                  <h3 className="font-extrabold text-sm text-white">
+                    {pendingAgr.name} is ready for your electronic signature
+                  </h3>
+                  <p className="text-xs text-white/60">
+                    Sign securely in under 30 seconds to activate onboarding.
+                  </p>
+                </div>
+              </div>
+              <a
+                href={buildSigningUrl(pendingSigner.signingToken)}
+                className="px-4 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-black text-xs flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+              >
+                Review &amp; Sign Now <ArrowRight size={14} />
+              </a>
+            </div>
+          );
+        })()}
+
+        {/* Core Navigation Tabs */}
+        <div role="tablist" aria-label="Client portal sections" className="flex items-center gap-2 border-b border-white/10 pb-2 overflow-x-auto scrollbar-none">
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'roadmap'}
             onClick={() => setActiveTab('roadmap')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'roadmap'
                 ? 'bg-[#CCFF00] text-black shadow-md'
                 : 'bg-white/5 text-white/70 hover:text-white hover:bg-white/10'
@@ -635,14 +697,17 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
           >
             <CheckSquare size={14} />
             <span>Milestones & Roadmap</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 font-mono">
               {milestones.length}
             </span>
           </button>
 
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'issues'}
             onClick={() => setActiveTab('issues')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'issues'
                 ? 'bg-[#CCFF00] text-black shadow-md'
                 : 'bg-white/5 text-white/70 hover:text-white hover:bg-white/10'
@@ -650,14 +715,17 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
           >
             <AlertCircle size={14} />
             <span>QA Tickets & Issues</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 font-mono">
               {issues.length}
             </span>
           </button>
 
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'invoices'}
             onClick={() => setActiveTab('invoices')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'invoices'
                 ? 'bg-[#CCFF00] text-black shadow-md'
                 : 'bg-white/5 text-white/70 hover:text-white hover:bg-white/10'
@@ -665,23 +733,26 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
           >
             <FileText size={14} />
             <span>Invoices & Payments</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 font-mono">
               {invoices.length}
             </span>
           </button>
 
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'documents'}
             onClick={() => setActiveTab('documents')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'documents'
                 ? 'bg-[#CCFF00] text-black shadow-md'
                 : 'bg-white/5 text-white/70 hover:text-white hover:bg-white/10'
             }`}
           >
             <Download size={14} />
-            <span>Documents & SOWs</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
-              {(portalData?.documents || []).length}
+            <span>Agreements &amp; Docs</span>
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/20 font-mono">
+              {(portalData?.documents || []).length + (portalData?.agreements || []).length}
             </span>
           </button>
         </div>
@@ -831,32 +902,38 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
                 <form onSubmit={handleSubmitIssue} className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">Issue Category *</label>
-                      <select
+                      <label htmlFor="client-issue-type" className="block text-[11px] font-bold text-white/70 uppercase mb-1">Issue Category *</label>
+                      <CustomSelect
+                        id="client-issue-type"
+                        theme="dark"
                         value={issueType}
-                        onChange={(e) => setIssueType(e.target.value as IssueType)}
-                        className="w-full bg-black/60 border border-white/15 rounded-xl p-2.5 text-xs text-white outline-none cursor-pointer"
-                      >
-                        <option value="Bug">Defect / Bug</option>
-                        <option value="Feature Request">Change / Feature Request</option>
-                        <option value="Performance">Performance / Latency</option>
-                        <option value="Question">Clarification / Question</option>
-                        <option value="Other">Other Operational Item</option>
-                      </select>
+                        onChange={(val) => setIssueType(val as IssueType)}
+                        options={[
+                          { value: 'Bug', label: 'Defect / Bug' },
+                          { value: 'UI/UX Polish', label: 'UI/UX Polish' },
+                          { value: 'Feature Revision', label: 'Change / Feature Revision' },
+                          { value: 'Content Change', label: 'Content / Copy Change' },
+                          { value: 'Performance', label: 'Performance / Latency' },
+                          { value: 'Access/Config', label: 'Access / Configuration' },
+                          { value: 'Other', label: 'Other Operational Item' }
+                        ]}
+                      />
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-bold text-white/70 uppercase mb-1">Priority Level *</label>
-                      <select
+                      <label htmlFor="client-issue-priority" className="block text-[11px] font-bold text-white/70 uppercase mb-1">Priority Level *</label>
+                      <CustomSelect
+                        id="client-issue-priority"
+                        theme="dark"
                         value={priority}
-                        onChange={(e) => setPriority(e.target.value as IssuePriority)}
-                        className="w-full bg-black/60 border border-white/15 rounded-xl p-2.5 text-xs text-white outline-none cursor-pointer"
-                      >
-                        <option value="Low">Low (Cosmetic / Low Urgency)</option>
-                        <option value="Medium">Medium (Normal Sprint Triage)</option>
-                        <option value="High">High (Impacting User Flow)</option>
-                        <option value="Critical">Critical (Production Blocker)</option>
-                      </select>
+                        onChange={(val) => setPriority(val as IssuePriority)}
+                        options={[
+                          { value: 'Low', label: 'Low (Cosmetic / Low Urgency)' },
+                          { value: 'Medium', label: 'Medium (Normal Sprint Triage)' },
+                          { value: 'High', label: 'High (Impacting User Flow)' },
+                          { value: 'Critical', label: 'Critical (Production Blocker)' }
+                        ]}
+                      />
                     </div>
                   </div>
 
@@ -981,6 +1058,24 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
 
             {/* Tickets Table / List */}
             <div className="space-y-3">
+              {lastSubmittedTicket && (
+                <div role="status" className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-emerald-300">
+                    <CheckCircle2 size={15} className="shrink-0" />
+                    <span>
+                      Ticket <strong className="font-mono text-white">#{lastSubmittedTicket.ticketNumber}</strong> ("{lastSubmittedTicket.title}") logged and queued for triage.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastSubmittedTicket(null)}
+                    aria-label="Dismiss submission notice"
+                    className="text-emerald-300/70 hover:text-white cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs">
                   <span className="text-white/50 text-[11px] font-mono">Filter:</span>
@@ -1021,33 +1116,40 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
                 <div className="grid grid-cols-1 gap-2.5">
                   {filteredIssues.map(iss => {
                     const isResolved = iss.status === 'RESOLVED' || iss.status === 'CLOSED';
+                    const isExpanded = selectedIssueDetail?.id === iss.id;
                     return (
                       <div
                         key={iss.id}
-                        onClick={() => setSelectedIssueDetail(selectedIssueDetail?.id === iss.id ? null : iss)}
-                        className="p-4 rounded-2xl bg-[#0D1017] hover:bg-[#121622] border border-white/10 transition-all cursor-pointer space-y-2"
+                        className="p-4 rounded-2xl bg-[#0D1017] hover:bg-[#121622] border border-white/10 transition-all space-y-2"
                       >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-bold text-xs text-[#CCFF00]">{iss.ticketNumber}</span>
-                            <span className="text-xs font-bold text-white">{iss.title}</span>
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          onClick={() => setSelectedIssueDetail(isExpanded ? null : iss)}
+                          className="w-full text-left cursor-pointer space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-mono font-bold text-xs text-[#CCFF00] shrink-0">{iss.ticketNumber}</span>
+                              <span className="text-xs font-bold text-white truncate">{iss.title}</span>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase ${
+                                isResolved
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                  : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                              }`}>
+                                {iss.status}
+                              </span>
+                              <span className="text-[10px] text-white/40 font-mono">
+                                {new Date(iss.createdAt).toLocaleDateString()}
+                              </span>
+                            </div>
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase ${
-                              isResolved
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                            }`}>
-                              {iss.status}
-                            </span>
-                            <span className="text-[10px] text-white/40 font-mono">
-                              {new Date(iss.createdAt).toLocaleDateString()}
-                            </span>
-                          </div>
-                        </div>
-
-                        <p className="text-xs text-white/60 line-clamp-2">{iss.description}</p>
+                          <p className="text-xs text-white/60 line-clamp-2">{iss.description}</p>
+                        </button>
 
                         {/* Expanded details */}
                         {selectedIssueDetail?.id === iss.id && (
@@ -1107,19 +1209,32 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
                               <div className="space-y-1">
                                 <span className="text-[10px] text-white/50 uppercase font-bold block">Attachments:</span>
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  {iss.attachments.map((url, i) => (
-                                    <a
-                                      key={i}
-                                      href={url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white flex items-center gap-1 font-mono"
-                                    >
-                                      <ImageIcon size={11} className="text-[#CCFF00]" />
-                                      <span>View #{i + 1}</span>
-                                      <ExternalLink size={10} />
-                                    </a>
-                                  ))}
+                                  {iss.attachments.map((url, i) => {
+                                    const isImage = url.startsWith('data:image/') || /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(url);
+                                    return isImage ? (
+                                      <button
+                                        key={i}
+                                        type="button"
+                                        onClick={() => setSelectedPreviewImage(url)}
+                                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white flex items-center gap-1 font-mono cursor-pointer"
+                                      >
+                                        <ImageIcon size={11} className="text-[#CCFF00]" />
+                                        <span>Preview #{i + 1}</span>
+                                      </button>
+                                    ) : (
+                                      <a
+                                        key={i}
+                                        href={url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white flex items-center gap-1 font-mono"
+                                      >
+                                        <ImageIcon size={11} className="text-[#CCFF00]" />
+                                        <span>View #{i + 1}</span>
+                                        <ExternalLink size={10} />
+                                      </a>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             )}
@@ -1153,7 +1268,8 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
             ) : (
               <div className="grid grid-cols-1 gap-3">
                 {invoices.map(inv => {
-                  const isPaid = inv.status === 'Paid';
+                  const statusNorm = String(inv.status || '').toLowerCase();
+                  const isPaid = statusNorm === 'paid';
                   return (
                     <div
                       key={inv.id}
@@ -1166,7 +1282,7 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
                             <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${
                               isPaid
                                 ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                : inv.status === 'Partially Paid'
+                                : statusNorm === 'partially paid'
                                 ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
                                 : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
                             }`}>
@@ -1224,19 +1340,27 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono bg-black/40 p-4 rounded-2xl border border-white/5">
                 <div>
                   <span className="text-white/40 block text-[10px] uppercase">Account Holder</span>
-                  <span className="text-white font-bold">AGXPERIENCE PRIVATE LIMITED</span>
+                  <span className="text-white font-bold">{AGX_BRAND.bank.accountHolderName}</span>
                 </div>
                 <div>
                   <span className="text-white/40 block text-[10px] uppercase">Bank</span>
-                  <span className="text-white font-bold">HDFC Bank Ltd</span>
+                  <span className="text-white font-bold">{AGX_BRAND.bank.bankName}</span>
                 </div>
                 <div>
                   <span className="text-white/40 block text-[10px] uppercase">Account Number</span>
-                  <span className="text-white font-bold">50200088921822</span>
+                  <span className="text-white font-bold">{AGX_BRAND.bank.accountNumber}</span>
                 </div>
                 <div>
                   <span className="text-white/40 block text-[10px] uppercase">IFSC Code</span>
-                  <span className="text-white font-bold">HDFC0001822</span>
+                  <span className="text-white font-bold">{AGX_BRAND.bank.ifsc}</span>
+                </div>
+                <div>
+                  <span className="text-white/40 block text-[10px] uppercase">Branch</span>
+                  <span className="text-white font-bold">{AGX_BRAND.bank.branch}</span>
+                </div>
+                <div>
+                  <span className="text-white/40 block text-[10px] uppercase">Official UPI ID</span>
+                  <span className="text-white font-bold text-[#CCFF00]">{AGX_BRAND.bank.upiId}</span>
                 </div>
               </div>
             </div>
@@ -1245,7 +1369,79 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
 
         {/* Tab 4: Documents & Agreements Repository */}
         {activeTab === 'documents' && (
-          <div className="space-y-4">
+          <div className="space-y-6">
+            {/* Client Onboarding Agreements & E-Signature Section */}
+            {portalData?.agreements && portalData.agreements.length > 0 && (
+              <div className="space-y-3">
+                <div>
+                  <h3 className="font-extrabold text-base text-white flex items-center gap-2">
+                    <ShieldCheck size={17} className="text-[#CCFF00]" />
+                    Onboarding Agreements &amp; E-Signatures
+                  </h3>
+                  <p className="text-xs text-white/50">
+                    Review and sign pending legal contracts or download your executed copies with cryptographic certificates.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {portalData.agreements.map((agr) => {
+                    const clientSigner = agr.signers?.find((s) => s.roleId !== 'agx' && s.signingToken);
+                    const needsSignature = clientSigner && clientSigner.status !== 'Signed' && clientSigner.status !== 'Declined' && !['Signed', 'Voided', 'Cancelled', 'Declined'].includes(agr.status);
+                    const signUrl = clientSigner?.signingToken ? buildSigningUrl(clientSigner.signingToken) : '';
+
+                    return (
+                      <div
+                        key={agr.id}
+                        className="p-5 rounded-2xl bg-[#0D1017] border border-white/15 flex flex-col justify-between space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-mono uppercase text-white/50 block">{agr.agreementType}</span>
+                            <h4 className="font-bold text-sm text-white line-clamp-1 mt-0.5">{agr.name}</h4>
+                            <span className="text-[11px] text-white/50 block mt-0.5">
+                              Value: ₹{Number(agr.commercialValue || 0).toLocaleString('en-IN')} • {agr.startDate} → {agr.expiryDate}
+                            </span>
+                          </div>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                            agr.status === 'Signed'
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                              : agr.status === 'Declined' || agr.status === 'Voided'
+                              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                          }`}>
+                            {agr.status}
+                          </span>
+                        </div>
+
+                        <div className="pt-3 border-t border-white/5 flex items-center justify-between gap-2 flex-wrap">
+                          {needsSignature && signUrl ? (
+                            <a
+                              href={signUrl}
+                              className="px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-black text-xs flex items-center gap-1.5 transition-colors"
+                            >
+                              <ShieldCheck size={14} /> Review &amp; Sign Now <ArrowRight size={13} />
+                            </a>
+                          ) : (
+                            <span className="text-[11px] text-white/50 font-mono">
+                              {agr.signedDate ? `Signed ${agr.signedDate}` : `Status: ${agr.status}`}
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => downloadSignedAgreementPdf({ agreement: agr, signers: agr.signers || [], events: [] })}
+                            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download size={13} /> PDF
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="font-extrabold text-base text-white">Project Deliverables & SOW Repository</h3>
@@ -1285,15 +1481,21 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
 
                     <div className="pt-3 border-t border-white/5 flex items-center justify-between">
                       <span className="text-[10px] text-white/40 font-mono">By {doc.uploadedBy}</span>
-                      <a
-                        href={doc.fileUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer"
-                      >
-                        <Download size={13} />
-                        <span>Download / View</span>
-                      </a>
+                      {doc.fileUrl && doc.fileUrl !== '#' ? (
+                        <a
+                          href={doc.fileUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition-colors flex items-center gap-1.5 font-mono cursor-pointer"
+                        >
+                          <Download size={13} />
+                          <span>Download / View</span>
+                        </a>
+                      ) : (
+                        <span className="px-3 py-1.5 rounded-xl bg-white/5 text-white/35 font-bold text-xs font-mono border border-white/5">
+                          Preview Unavailable
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1302,6 +1504,67 @@ export const ClientIssuePortal: React.FC<ClientIssuePortalProps> = ({
           </div>
         )}
       </main>
+
+      {/* Attachment Image Lightbox */}
+      {selectedPreviewImage && (
+        <NativeModal
+          isOpen={Boolean(selectedPreviewImage)}
+          onClose={() => setSelectedPreviewImage(null)}
+          ariaLabel="Attachment preview"
+          backdropClassName="backdrop:bg-black/85 backdrop:backdrop-blur-md"
+        >
+          <div className="relative w-full max-w-3xl bg-[#0D1017] border border-white/15 rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-mono font-bold text-white/70">Attachment Preview</span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={selectedPreviewImage}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5"
+                >
+                  <ExternalLink size={12} />
+                  <span>Open Original</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPreviewImage(null)}
+                  aria-label="Close image preview"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="max-h-[75dvh] overflow-auto rounded-2xl bg-black/50 flex items-center justify-center p-2">
+              <img
+                src={selectedPreviewImage}
+                alt="Issue attachment preview"
+                className="max-w-full max-h-[70dvh] object-contain rounded-xl"
+              />
+            </div>
+          </div>
+        </NativeModal>
+      )}
+
+      {/* Reopen Ticket Feedback Modal */}
+      <ConfirmDialog
+        isOpen={Boolean(reopenTargetIssueId)}
+        onClose={() => setReopenTargetIssueId(null)}
+        onConfirm={submitReopenTicket}
+        theme="dark"
+        tone="warning"
+        title="Reopen Support Ticket"
+        description="Tell our delivery engineers what is still unresolved or recurring so we can prioritize a fix."
+        confirmLabel="Reopen Ticket"
+        isSubmitting={isReopening}
+        inputConfig={{
+          label: 'Reason for Reopening',
+          placeholder: 'Describe what is still not working or steps to reproduce...',
+          required: true,
+          multiline: true
+        }}
+      />
 
       {/* Sleek Footer */}
       <footer className="border-t border-white/10 bg-[#0D1017]/80 py-4 px-6 text-center text-xs text-white/40 font-mono">

@@ -1,30 +1,43 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { createMySqlQueryClient } from './mysqlAdapter.js';
 
 // Load environment variables from mcp-server/.env or root .env
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+const dbHost = process.env.DB_HOST || 'localhost';
+const dbUser = process.env.DB_USER || 'root';
+const dbPassword = process.env.DB_PASSWORD || '';
+const dbName = process.env.DB_NAME || 'agx_crm';
+const dbPort = Number(process.env.DB_PORT) || 3306;
 
-if (!supabaseUrl || !supabaseKey) {
-  console.error('[AGX MCP] Warning: SUPABASE_URL or SUPABASE_KEY missing in environment variables.');
+let pool: mysql.Pool | null = null;
+try {
+  pool = mysql.createPool({
+    host: dbHost,
+    user: dbUser,
+    password: dbPassword,
+    database: dbName,
+    port: dbPort,
+    waitForConnections: true,
+    connectionLimit: Number(process.env.DB_CONNECTION_LIMIT) || 5,
+    queueLimit: 0,
+    enableKeepAlive: true,
+    timezone: '+00:00',
+    dateStrings: true,
+  });
+} catch (err: any) {
+  console.error('[AGX MCP] MySQL pool initialization warning:', err?.message || err);
 }
 
-export const supabase: SupabaseClient = createClient(
-  supabaseUrl || 'https://lgvqkumqjmeyycqvgycv.supabase.co',
-  supabaseKey || '',
-  {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  }
-);
+// MySQL query builder interface preserving existing MCP tool call signatures
+export const mysqlDb = createMySqlQueryClient(pool);
+export const supabase = mysqlDb;
+export { pool };
 
 /**
  * Standard response wrapper for MCP tools
@@ -53,7 +66,7 @@ export function parseNumeric(val: any, defaultVal = 0): number {
   if (!val) return defaultVal;
   if (typeof val === 'string') {
     const raw = val.trim();
-    let cleaned = raw.replace(/[^0-9.-]/g, '');
+    const cleaned = raw.replace(/[^0-9.-]/g, '');
     let num = parseFloat(cleaned);
     if (isNaN(num)) return defaultVal;
 

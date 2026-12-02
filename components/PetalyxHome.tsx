@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import Lenis from 'lenis';
 import {
   Cpu,
   Workflow,
@@ -15,6 +18,7 @@ import {
   Rocket,
   MapPin,
   Phone,
+  Mail,
   Menu,
 } from 'lucide-react';
 import { AgxPetalyxBrand, PETALYX_ASSETS } from './ui/CherryBlossomBackdrop';
@@ -57,7 +61,7 @@ const AGX_SERVICES: ServiceDetail[] = [
     id: '02',
     title: 'Personalized WebApps & Portals',
     category: 'Core Focus • Web Engineering',
-    timeline: '14–30 Days',
+    timeline: 'Within 30 Days',
     icon: <Layers className="w-5 h-5" />,
     shortDesc:
       'Custom-built client portals, vendor dashboards, booking engines, and company websites built to work on day one—saving founders and directors 2–3 hours of manual coordination daily.',
@@ -116,7 +120,7 @@ const AGX_SERVICES: ServiceDetail[] = [
     id: '05',
     title: 'Intelligent Automations',
     category: 'Systemized Workflows',
-    timeline: '14–30 Days',
+    timeline: 'Within 30 Days',
     icon: <Workflow className="w-5 h-5" />,
     shortDesc:
       'Automated WhatsApp Business lead capture, instant invoice & payment reconciliation, approval routing, and background data pipelines—removing repetitive manual work from your team.',
@@ -258,7 +262,7 @@ const FAQS = [
   },
   {
     q: 'Do you offer refunds?',
-    a: 'No, we do not offer refunds. Because our senior engineers and architects dedicate focused sprint capacity specifically to designing and coding your custom software from Day 1, all engagements are non-refundable. To give you complete clarity before final launch, you review working builds in staging at key milestones within the 30-day delivery period.',
+    a: 'No, we do not offer cash refunds because our senior engineers and architects dedicate focused sprint capacity specifically to designing and coding your custom software from Day 1. Instead, we protect your investment through interactive milestone staging previews within our 30-day delivery period, 100% source code ownership, and our Work-Free-Until-ROI Guarantee — continuing engineering at zero extra charge until your workflow saves measurable operational hours.',
   },
   {
     q: 'How do your systems help owners and directors save 2–3 hours daily?',
@@ -361,9 +365,6 @@ export const PetalyxHome: React.FC<PetalyxHomeProps> = ({
   useEffect(() => {
     const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const isMobile = window.innerWidth <= 760;
-    const gsap = (window as any).gsap;
-    const ScrollTrigger = (window as any).ScrollTrigger;
-    const Lenis = (window as any).Lenis;
 
     const updateCounters = (progress: number) => {
       const cards = document.querySelectorAll<HTMLElement>('.petalyx-ticket-card');
@@ -1358,9 +1359,9 @@ export const PetalyxHome: React.FC<PetalyxHomeProps> = ({
                 Built to Work on Day One. Zero Lock-In.
               </h3>
               <p className="text-sm text-[#121410]/80 max-w-xl mx-auto leading-relaxed mt-3">
-                We dedicate senior engineering capacity from day one, so all engagements are non-refundable. Instead, we
-                protect your build through live staging reviews at every milestone, pre-launch operational testing, and{' '}
-                <strong>100% full source code ownership</strong> delivered in 30 days.
+                We dedicate senior engineering capacity from day one (no cash refunds), and protect your investment with
+                interactive staging previews at every milestone, <strong>Work-Free-Until-ROI engineering support</strong>, and{' '}
+                <strong>100% full source code ownership</strong> delivered within 30 days.
               </p>
               <div className="mt-7 flex justify-center">
                 <button
@@ -1477,8 +1478,8 @@ export const PetalyxHome: React.FC<PetalyxHomeProps> = ({
               <SplitWords text="Reclaim 2–3 hours every single day." />
             </h2>
             <p className="petalyx-reveal text-[14px] text-[#1d2230] max-w-md mx-auto mb-5">
-              Book a focused 30-minute audit with our Pune engineering team to map your Custom CRM, ERP, WebApp, or
-              Android App for a 30-day delivery.
+              Book a focused 30-minute audit with our Kolhapur HQ &amp; Maharashtra engineering team to map your Custom CRM, ERP,
+              WebApp, or Android App for a 30-day delivery.
             </p>
             <button
               type="button"
@@ -1531,7 +1532,10 @@ export const PetalyxHome: React.FC<PetalyxHomeProps> = ({
                 AG<span className="font-bold">X</span>
                 <span className="font-normal">perience</span>
               </span>
-              <span className="text-[11px] text-[#2a330f] opacity-85 mt-1 block">Pune, Maharashtra • India</span>
+              <span className="text-[11px] text-[#2a330f] opacity-85 mt-1 block inline-flex items-start gap-1">
+                <MapPin size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                <span>2011 A Word, Rankala Tower, Near Lotus Yatri Niwas, Kolhapur, Maharashtra – 416012, India</span>
+              </span>
             </div>
           </div>
 
@@ -1581,23 +1585,35 @@ export const PetalyxHome: React.FC<PetalyxHomeProps> = ({
             </button>
           </nav>
 
-          <div className="flex items-center justify-center md:justify-end gap-4 md:justify-self-end text-[12px] text-[#1d240c]">
+          <div className="flex flex-wrap items-center justify-center md:justify-end gap-x-4 gap-y-1.5 md:justify-self-end text-[12px] text-[#1d240c]">
+            <a
+              href="tel:+918669197971"
+              aria-label="Call or WhatsApp +91 86691 97971"
+              className="inline-flex items-center gap-1.5 min-h-[24px] py-0.5 hover:underline"
+            >
+              <Phone size={14} aria-hidden="true" />
+              <span>+91 86691 97971 (Calls &amp; WhatsApp)</span>
+            </a>
             <a
               href="tel:+918698324316"
-              aria-label="Call AGXperience"
-              className="inline-flex items-center gap-1.5 hover:underline"
+              aria-label="Call +91 86983 24316 (Calls only)"
+              className="inline-flex items-center gap-1.5 min-h-[24px] py-0.5 hover:underline"
             >
-              <Phone size={14} />
-              <span>+91-8698324316</span>
+              <Phone size={14} aria-hidden="true" />
+              <span>+91 86983 24316 (Calls only)</span>
             </a>
-            <span className="hidden sm:inline-flex items-center gap-1 opacity-80">
-              <MapPin size={14} />
-              <span>Pune</span>
-            </span>
+            <a
+              href="mailto:abhinav@agxperience.com"
+              aria-label="Email abhinav@agxperience.com"
+              className="inline-flex items-center gap-1.5 min-h-[24px] py-0.5 hover:underline"
+            >
+              <Mail size={14} aria-hidden="true" />
+              <span>abhinav@agxperience.com</span>
+            </a>
           </div>
 
           <div className="col-span-full text-center text-[11px] text-[#2a330f]">
-            © {new Date().getFullYear()} AGXperience Inc. (AGX). All rights reserved.
+            © {new Date().getFullYear()} AGXperience (AGX) • Proprietorship • GSTIN: 27CKGPG8393E1ZW • Udyam: UDYAM-MH-15-0283607 • All rights reserved.
           </div>
         </footer>
       </div>

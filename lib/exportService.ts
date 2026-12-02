@@ -31,13 +31,15 @@ function printHtmlDocument(htmlContent: string): void {
     doc.close();
     setTimeout(() => {
       printFrame.contentWindow?.focus();
-      printFrame.contentWindow?.print();
+      if (!htmlContent.includes('window.print(')) {
+        printFrame.contentWindow?.print();
+      }
       setTimeout(() => {
         if (printFrame.parentNode) {
           document.body.removeChild(printFrame);
         }
-      }, 1500);
-    }, 400);
+      }, 2000);
+    }, 500);
   }
 }
 
@@ -94,19 +96,186 @@ export const exportService = {
     link.click();
   },
 
-  // Parse CSV string into array of objects
+  // Parse CSV string into array of objects (RFC-4180 compliant quoted field handling)
   parseCsv(text: string): Record<string, string>[] {
-    const lines = text.trim().split('\n');
-    if (lines.length < 2) return [];
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let currentField = '';
+    let inQuotes = false;
+    const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    if (!normalized) return [];
 
-    const headers = lines[0].split(',').map(h => h.trim().replace(/^["']|["']$/g, ''));
-    return lines.slice(1).map(line => {
-      const values = line.split(',').map(v => v.trim().replace(/^["']|["']$/g, ''));
+    for (let i = 0; i < normalized.length; i++) {
+      const char = normalized[i];
+      if (inQuotes) {
+        if (char === '"') {
+          if (normalized[i + 1] === '"') {
+            currentField += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          currentField += char;
+        }
+      } else {
+        if (char === '"') {
+          inQuotes = true;
+        } else if (char === ',') {
+          currentRow.push(currentField.trim());
+          currentField = '';
+        } else if (char === '\n') {
+          currentRow.push(currentField.trim());
+          if (currentRow.some(cell => cell.length > 0)) rows.push(currentRow);
+          currentRow = [];
+          currentField = '';
+        } else {
+          currentField += char;
+        }
+      }
+    }
+    if (currentField.length > 0 || currentRow.length > 0) {
+      currentRow.push(currentField.trim());
+      if (currentRow.some(cell => cell.length > 0)) rows.push(currentRow);
+    }
+
+    if (rows.length < 2) return [];
+    const headers = rows[0].map(h => h.trim());
+    return rows.slice(1).map(values => {
       const obj: Record<string, string> = {};
       headers.forEach((h, i) => {
-        obj[h] = values[i] || '';
+        obj[h] = (values[i] || '').trim();
       });
       return obj;
     });
+  },
+
+  exportGstr1Csv(
+    invoices: Array<{
+      invoiceNumber: string;
+      issueDate: string;
+      clientName: string;
+      clientGstin?: string;
+      hsnSacCode?: string;
+      currency?: string;
+      subtotal: number;
+      taxRate?: number;
+      tax: number;
+      cgst?: number;
+      sgst?: number;
+      igst?: number;
+      total: number;
+      isGst?: boolean;
+      status: string;
+    }>,
+    filename = 'agx_gstr1_sales_register'
+  ) {
+    const gstInvoices = (invoices || []).filter((inv) => inv.status !== 'Draft' && inv.status !== 'Cancelled');
+    this.exportToCsv(filename, gstInvoices.map((inv) => ({
+      InvoiceNumber: inv.invoiceNumber,
+      InvoiceDate: inv.issueDate,
+      CustomerName: inv.clientName,
+      CustomerGSTIN: inv.clientGstin || 'UNREGISTERED',
+      SupplyType: inv.clientGstin ? 'B2B' : 'B2C',
+      HSN_SAC: inv.hsnSacCode || '998313',
+      Currency: inv.currency || 'INR',
+      TaxableValue: Number(inv.subtotal || 0).toFixed(2),
+      TaxRatePercent: inv.isGst !== false ? (inv.taxRate ?? 18) : 0,
+      CGST: Number(inv.cgst || 0).toFixed(2),
+      SGST: Number(inv.sgst || 0).toFixed(2),
+      IGST: Number(inv.igst || 0).toFixed(2),
+      TotalTax: Number(inv.tax || 0).toFixed(2),
+      InvoiceTotal: Number(inv.total || 0).toFixed(2),
+      Status: inv.status
+    })));
+  },
+
+  exportTds194hCsv(
+    payouts: Array<{
+      id: string;
+      voucherNumber?: string;
+      partnerName: string;
+      panTaxId?: string;
+      payoutDate: string;
+      amount: number;
+      tdsRate?: number;
+      tdsAmount?: number;
+      netDisbursed?: number;
+      payoutMethod: string;
+      utrNumber?: string;
+      transactionId?: string;
+      status: string;
+    }>,
+    filename = 'agx_tds_194h_register'
+  ) {
+    this.exportToCsv(filename, (payouts || []).map((p) => {
+      const gross = Number(p.amount || 0);
+      const rate = p.tdsRate !== undefined ? Number(p.tdsRate) : 0.05;
+      const tds = p.tdsAmount !== undefined ? Number(p.tdsAmount) : Math.round(gross * rate);
+      const net = p.netDisbursed !== undefined ? Number(p.netDisbursed) : Math.max(0, gross - tds);
+      return {
+        Section: '194H (Commission/Brokerage)',
+        VoucherNo: p.voucherNumber || p.id.slice(0, 8),
+        PayoutDate: p.payoutDate,
+        PartnerName: p.partnerName,
+        PAN: p.panTaxId || 'MISSING_PAN',
+        GrossCommissionINR: gross.toFixed(2),
+        TDSRatePercent: `${Math.round(rate * 100)}%`,
+        TDSDeductedINR: tds.toFixed(2),
+        NetPaidINR: net.toFixed(2),
+        Method: p.payoutMethod,
+        UTR_Ref: p.utrNumber || p.transactionId || 'PENDING',
+        Status: p.status
+      };
+    }));
+  },
+
+  exportCalendarIcs(
+    events: Array<{
+      id: string;
+      title: string;
+      eventType?: string;
+      startTime: string;
+      endTime?: string;
+      location?: string;
+      notes?: string;
+    }>,
+    filename = 'agx_operations_calendar'
+  ) {
+    const formatUtc = (iso: string) => {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '20260101T090000Z';
+      return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    };
+    const esc = (s: string) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//AGX Business OS//CRM Calendar//EN',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH'
+    ];
+    for (const ev of events || []) {
+      const start = formatUtc(ev.startTime);
+      const end = ev.endTime ? formatUtc(ev.endTime) : formatUtc(new Date(new Date(ev.startTime).getTime() + 45 * 60 * 1000).toISOString());
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${ev.id}@agxperience.com`,
+        `DTSTAMP:${formatUtc(new Date().toISOString())}`,
+        `DTSTART:${start}`,
+        `DTEND:${end}`,
+        `SUMMARY:${esc(`[${ev.eventType || 'Event'}] ${ev.title}`)}`,
+        ev.location ? `LOCATION:${esc(ev.location)}` : '',
+        ev.notes ? `DESCRIPTION:${esc(ev.notes)}` : '',
+        'END:VEVENT'
+      );
+    }
+    lines.push('END:VCALENDAR');
+    const blob = new Blob([lines.filter(Boolean).join('\r\n')], { type: 'text/calendar;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename.endsWith('.ics') ? filename : `${filename}.ics`;
+    link.click();
   }
 };

@@ -2,15 +2,19 @@
 
 ## Company Overview
 - **Brand Name**: AGXperience (AGX)
-- **Legal Entity**: AGXperience Inc.
+- **Legal Entity**: AGXPERIENCE (Proprietorship • Private Sector)
+- **Proprietor**: Abhinav Ashok Gaikwad
+- **GSTIN**: 27CKGPG8393E1ZW
+- **MSME Udyam**: UDYAM-MH-15-0283607 (Micro Enterprise • NIC 62099)
 - **Official Website**: https://agxperience.com
-- **Headquarters**: Pune, Maharashtra, India
-- **Core Business**: Custom Software Development, Personalized WebApps, Enterprise CRM & ERP Engineering, Autonomous AI Workflow Automation, Native Mobile App Development, and Business DevOps.
+- **Registered Headquarters**: 2011 A Word, Rankala Tower, Near Lotus Yatri Niwas, Kolhapur, Maharashtra – 416012, India
+- **Core Business**: AI Automation Services, Custom Software, CRM, ERP Company, Native Mobile App Development, and Business DevOps.
 
 ## Geographic Service Footprint
 - **State of Primary Operation**: Maharashtra, India
 - **Key Cities Served in Maharashtra**:
-  - Pune (Headquarters & Innovation Lab)
+  - Kolhapur (Registered Headquarters)
+  - Pune (Regional Engineering & Enterprise Hub)
   - Mumbai (Financial & Enterprise Clients)
   - Pimpri-Chinchwad (Industrial & Manufacturing ERP)
   - Thane (Logistics & Commercial Trade)
@@ -61,12 +65,13 @@
   - 99.98% production uptime SLA with PM2 process monitoring.
 
 ## Guarantees & Terms
-- **30-Day Zero-Risk Guarantee**: Save at least 10 hours per week within 30 days of launch or AGXperience continues engineering free of charge until the metric is met.
-- **Sprint Duration**: 14 business days from kickoff to live deployment.
+- **Work-Free-Until-ROI & Staging Previews Guarantee**: Engagements dedicate senior engineering capacity from Day 1 (no cash refunds), paired with interactive milestone staging previews and continuing engineering support at no extra charge until measurable operational hours are saved.
+- **Delivery Period**: 30-day delivery roadmap from kickoff audit to hardened day-one launch.
 - **IP Handover**: 100% client code and infrastructure ownership upon delivery.
 
 ## Official Contact
-- **Direct WhatsApp Line**: +91-8698324316 (https://wa.me/918698324316)
-- **Inbound Email**: abhinavagxprience@gmail.com
+- **Primary Phone, WhatsApp & UPI**: +91 86691 97971 (https://wa.me/918669197971)
+- **Secondary Phone (Calls Only)**: +91 86983 24316
+- **Inbound Email**: abhinav@agxperience.com
 - **Consultation Portal**: https://agxperience.com
 

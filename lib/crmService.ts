@@ -7,7 +7,10 @@ import {
   UserProfile, UserRole, ExpenseCategory, AgreementStatus, InvoiceStatus,
   ProjectIssue, IssueStatus, IssueType, IssuePriority,
   Partner, PartnerReferral, PartnerPayout, PartnerEodReport,
-  Quotation, QuotationItem, QuotationStatus
+  DemoBookingRequest, PartnerGametapeReview,
+  Quotation, QuotationItem, QuotationStatus,
+  AgreementTemplate, AgreementSigner, AgreementEvent,
+  AgreementFieldSchema, AgreementTemplateBody, AgreementRoleConfig
 } from '../types/crm';
 
 // --- Database Row Types ---
@@ -256,6 +259,71 @@ export interface DbAgreement {
   status: string;
   signed_date: string | null;
   file_url: string | null;
+  template_id?: string | null;
+  signing_mode?: string | null;
+  signing_order?: string | null;
+  rendered_body?: any;
+  fields_json?: any;
+  field_values_json?: any;
+  signed_file_url?: string | null;
+  certificate_hash?: string | null;
+  declined_reason?: string | null;
+  sent_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+}
+
+export interface DbAgreementTemplate {
+  id: string;
+  name: string;
+  description?: string | null;
+  category: string;
+  source_type: string;
+  template_body?: any;
+  file_url?: string | null;
+  page_count?: number;
+  roles_json?: any;
+  fields_json?: any;
+  is_default?: boolean | number;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface DbAgreementSigner {
+  id: string;
+  agreement_id: string;
+  role_id: string;
+  role_name: string;
+  signer_order: number;
+  name: string;
+  email: string;
+  phone?: string | null;
+  company?: string | null;
+  signing_token: string;
+  status: string;
+  signature_data?: string | null;
+  signature_type?: string | null;
+  field_values_json?: any;
+  viewed_at?: string | null;
+  signed_at?: string | null;
+  declined_at?: string | null;
+  decline_reason?: string | null;
+  ip_address?: string | null;
+  user_agent?: string | null;
+  created_at: string;
+}
+
+export interface DbAgreementEvent {
+  id: string;
+  agreement_id: string;
+  signer_id?: string | null;
+  event_type: string;
+  actor_name: string;
+  actor_email?: string | null;
+  ip_address?: string | null;
+  user_agent?: string | null;
+  metadata_json?: any;
   created_at: string;
 }
 
@@ -447,6 +515,10 @@ export function mapLeadActivityFromDb(row: DbLeadActivity): LeadActivity {
 }
 
 export function mapLeadFromDb(row: DbLead, activities: LeadActivity[] = []): Lead {
+  let qualification = (row as any).qualification;
+  if (typeof qualification === 'string') {
+    try { qualification = JSON.parse(qualification); } catch { qualification = undefined; }
+  }
   return {
     id: row.id,
     name: row.name,
@@ -462,6 +534,12 @@ export function mapLeadFromDb(row: DbLead, activities: LeadActivity[] = []): Lea
     assignedTo: row.assigned_to || '',
     priority: (row.priority as Priority) || 'Medium',
     status: (row.status as LeadStatus) || 'NEW',
+    sopStage: (row as any).sop_stage || undefined,
+    productCategory: (row as any).product_category || undefined,
+    budgetRange: (row as any).budget_range || undefined,
+    qualification,
+    problemIdentified: (row as any).problem_identified || undefined,
+    currentProcess: (row as any).current_process || undefined,
     nextFollowUp: sanitizeDateString(row.next_follow_up),
     lastContacted: sanitizeDateString(row.last_contacted),
     notes: row.notes || undefined,
@@ -477,7 +555,24 @@ export function mapLeadFromDb(row: DbLead, activities: LeadActivity[] = []): Lea
   };
 }
 
-export function mapClientFromDb(row: DbClient): Client {
+export function mapClientFromDb(row: DbClient | null | undefined): Client {
+  if (!row) {
+    return {
+      id: '',
+      name: 'Client',
+      company: 'Client Workspace',
+      phone: '',
+      email: '',
+      accountManager: 'AGX Team',
+      totalValue: 0,
+      totalPaid: 0,
+      outstandingAmount: 0,
+      source: 'Inbound',
+      status: 'Active',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+  }
   return {
     id: row.id,
     name: row.name,
@@ -533,6 +628,17 @@ export function mapProjectFromDb(row: DbProject, milestones: ProjectMilestone[] 
 }
 
 export function mapIssueFromDb(row: DbIssue): ProjectIssue {
+  let attachments: string[] = [];
+  if (Array.isArray(row.attachments)) {
+    attachments = row.attachments;
+  } else if (typeof row.attachments === 'string') {
+    try {
+      const parsed = JSON.parse(row.attachments);
+      if (Array.isArray(parsed)) attachments = parsed;
+    } catch {
+      attachments = [];
+    }
+  }
   return {
     id: row.id,
     projectId: row.project_id,
@@ -548,7 +654,7 @@ export function mapIssueFromDb(row: DbIssue): ProjectIssue {
     reporterName: row.reporter_name || '',
     reporterEmail: row.reporter_email || '',
     reporterPhone: row.reporter_phone || undefined,
-    attachments: row.attachments || [],
+    attachments,
     adminNotes: row.admin_notes || undefined,
     resolutionNotes: row.resolution_notes || undefined,
     assignedTo: row.assigned_to || undefined,
@@ -563,6 +669,7 @@ export function mapMilestoneFromDb(row: DbMilestone): ProjectMilestone {
     id: row.id,
     projectId: row.project_id || '',
     title: row.title,
+    description: (row as any).description || undefined,
     dueDate: sanitizeDateString(row.due_date) || '',
     status: (row.status as any) || 'Pending',
     progress: Number(row.progress) || 0,
@@ -572,10 +679,30 @@ export function mapMilestoneFromDb(row: DbMilestone): ProjectMilestone {
   };
 }
 
+function normalizeInvoiceStatus(status?: string): InvoiceStatus {
+  const s = String(status || '').trim().toUpperCase();
+  if (s === 'PAID') return 'Paid';
+  if (s === 'PARTIALLY_PAID' || s === 'PARTIALLY PAID') return 'Partially Paid';
+  if (s === 'OVERDUE') return 'Overdue';
+  if (s === 'CANCELLED') return 'Cancelled';
+  if (s === 'SENT') return 'Sent';
+  if (s === 'DRAFT') return 'Draft';
+  return (status as InvoiceStatus) || 'Draft';
+}
+
 export function mapTaskFromDb(row: DbTask, clients: Client[] = [], projects: Project[] = [], leads: Lead[] = []): Task {
   const client = clients.find(c => c.id === row.client_id);
   const project = projects.find(p => p.id === row.project_id);
   const lead = leads.find(l => l.id === row.lead_id);
+  let parsedSubtasks: any[] = [];
+  let parsedComments: any[] = [];
+  const rawSub = (row as any).subtasks;
+  if (Array.isArray(rawSub)) parsedSubtasks = rawSub;
+  else if (typeof rawSub === 'string') { try { parsedSubtasks = JSON.parse(rawSub); } catch {} }
+  const rawCom = (row as any).comments;
+  if (Array.isArray(rawCom)) parsedComments = rawCom;
+  else if (typeof rawCom === 'string') { try { parsedComments = JSON.parse(rawCom); } catch {} }
+
   return {
     id: row.id,
     title: row.title,
@@ -586,6 +713,7 @@ export function mapTaskFromDb(row: DbTask, clients: Client[] = [], projects: Pro
     projectName: project?.name || undefined,
     leadId: row.lead_id || undefined,
     leadName: lead ? (lead.company || lead.name) : undefined,
+    originIssueId: (row as any).origin_issue_id || undefined,
     assignedTo: row.assigned_to || '',
     priority: (row.priority as Priority) || 'Medium',
     status: (row.status as TaskStatus) || 'TO DO',
@@ -593,6 +721,8 @@ export function mapTaskFromDb(row: DbTask, clients: Client[] = [], projects: Pro
     dueDate: sanitizeDateString(row.due_date) || '',
     estimatedHours: Number(row.estimated_hours) || 0,
     actualHours: Number(row.actual_hours) || 0,
+    subtasks: parsedSubtasks,
+    comments: parsedComments,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -609,15 +739,30 @@ export function mapQuotationFromDb(row: DbQuotation, leads: Lead[] = [], clients
     try { parsedItems = JSON.parse(row.items); } catch (e) { parsedItems = []; }
   }
   const isGst = row.is_gst !== false;
+  const rawTarget = String((row as any).target_type || '').trim().toLowerCase();
+  const normalizedTarget = rawTarget === 'lead'
+    ? 'Lead'
+    : rawTarget === 'client'
+      ? 'Client'
+      : (row.lead_id && !row.client_id ? 'Lead' : 'Client');
+  const resolvedRecipient = (row as any).recipient_name || (row as any).contact_person || row.client_name || row.lead_name || (lead ? lead.name : client?.name) || 'Prospective Client';
   return {
     id: row.id,
     quotationNumber: row.quotation_number,
+    currency: ((row as any).currency as any) || 'INR',
     leadId: row.lead_id || undefined,
     leadName: row.lead_name || (lead ? (lead.company || lead.name) : undefined),
     clientId: row.client_id || undefined,
     clientName: row.client_name || (client ? client.company : 'Prospective Client'),
+    recipientName: resolvedRecipient,
+    companyName: (row as any).company_name || (client?.company || lead?.company) || undefined,
+    serviceTitle: (row as any).service_title || undefined,
+    targetType: normalizedTarget,
+    clientEmail: (row as any).client_email || undefined,
+    clientAddress: (row as any).client_address || undefined,
+    contactPerson: (row as any).contact_person || undefined,
     projectId: row.project_id || undefined,
-    projectName: project?.name || undefined,
+    projectName: project?.name || row.project_name || undefined,
     issueDate: sanitizeDateString(row.issue_date) || '',
     validUntil: sanitizeDateString(row.valid_until) || '',
     items: parsedItems,
@@ -655,8 +800,13 @@ export function mapInvoiceFromDb(row: DbInvoice, projects: Project[] = []): Invo
   return {
     id: row.id,
     invoiceNumber: row.invoice_number,
+    currency: ((row as any).currency as any) || 'INR',
     clientId: row.client_id || '',
     clientName: row.client_name,
+    recipientName: (row as any).recipient_name || undefined,
+    contactPerson: (row as any).contact_person || undefined,
+    clientEmail: (row as any).client_email || undefined,
+    clientAddress: (row as any).client_address || undefined,
     projectId: row.project_id || undefined,
     projectName: project?.name || undefined,
     quotationId: row.quotation_id || undefined,
@@ -677,9 +827,21 @@ export function mapInvoiceFromDb(row: DbInvoice, projects: Project[] = []): Invo
     hsnSacCode: row.hsn_sac_code || (isGst ? '998313' : undefined),
     total: Number(row.total) || 0,
     paidAmount: Number(row.paid_amount) || 0,
-    status: (row.status as InvoiceStatus) || 'Draft',
+    status: normalizeInvoiceStatus(row.status),
     notes: row.notes || undefined,
     termsConditions: row.terms_conditions || undefined,
+    isRecurring: Boolean((row as any).is_recurring),
+    recurringInterval: ((row as any).recurring_interval as any) || undefined,
+    nextRecurringDate: sanitizeDateString((row as any).next_recurrence_date),
+    documentKind: (row as any).credit_note_number ? 'Credit Note' : 'Invoice',
+    creditNoteForInvoiceId: (row as any).credit_note_number ? ((row as any).parent_invoice_id || undefined) : undefined,
+    parentRecurringId: !(row as any).credit_note_number ? ((row as any).parent_invoice_id || undefined) : undefined,
+    reminderHistory: (() => {
+      const rl = (row as any).reminder_log;
+      if (Array.isArray(rl)) return rl;
+      if (typeof rl === 'string') { try { return JSON.parse(rl); } catch { return []; } }
+      return undefined;
+    })(),
     createdAt: row.created_at
   };
 }
@@ -727,7 +889,83 @@ export function mapExpenseFromDb(row: DbExpense, clients: Client[] = [], project
   };
 }
 
-export function mapAgreementFromDb(row: DbAgreement, clients: Client[] = [], projects: Project[] = [], leads: Lead[] = []): Agreement {
+function parseJsonField<T>(val: any, fallback: T): T {
+  if (val === null || val === undefined || val === '') return fallback;
+  if (typeof val === 'string') {
+    try { return JSON.parse(val) as T; } catch { return fallback; }
+  }
+  return val as T;
+}
+
+export function mapAgreementSignerFromDb(row: DbAgreementSigner): AgreementSigner {
+  return {
+    id: row.id,
+    agreementId: row.agreement_id,
+    roleId: row.role_id || 'client',
+    roleName: row.role_name || 'Client Signatory',
+    signerOrder: Number(row.signer_order) || 1,
+    name: row.name,
+    email: row.email,
+    phone: row.phone || undefined,
+    company: row.company || undefined,
+    signingToken: row.signing_token,
+    status: (row.status as any) || 'Pending',
+    signatureData: row.signature_data || undefined,
+    signatureType: (row.signature_type as any) || undefined,
+    fieldValues: parseJsonField<Record<string, string | boolean>>(row.field_values_json, {}),
+    viewedAt: row.viewed_at || undefined,
+    signedAt: row.signed_at || undefined,
+    declinedAt: row.declined_at || undefined,
+    declineReason: row.decline_reason || undefined,
+    ipAddress: row.ip_address || undefined,
+    userAgent: row.user_agent || undefined,
+    createdAt: row.created_at
+  };
+}
+
+export function mapAgreementEventFromDb(row: DbAgreementEvent): AgreementEvent {
+  return {
+    id: row.id,
+    agreementId: row.agreement_id,
+    signerId: row.signer_id || undefined,
+    eventType: (row.event_type as any) || 'created',
+    actorName: row.actor_name,
+    actorEmail: row.actor_email || undefined,
+    ipAddress: row.ip_address || undefined,
+    userAgent: row.user_agent || undefined,
+    metadata: parseJsonField<Record<string, any>>(row.metadata_json, {}),
+    createdAt: row.created_at
+  };
+}
+
+export function mapAgreementTemplateFromDb(row: DbAgreementTemplate): AgreementTemplate {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description || undefined,
+    category: (row.category as any) || 'Master Service Agreement',
+    sourceType: (row.source_type === 'pdf' ? 'pdf' : 'smart_html'),
+    templateBody: parseJsonField<AgreementTemplateBody | undefined>(row.template_body, undefined),
+    fileUrl: row.file_url || undefined,
+    pageCount: Number(row.page_count) || 1,
+    roles: parseJsonField<AgreementRoleConfig[]>(row.roles_json, [
+      { id: 'client', name: 'Client Signatory', color: '#4f46e5', order: 1 }
+    ]),
+    fields: parseJsonField<AgreementFieldSchema[]>(row.fields_json, []),
+    isDefault: Boolean(row.is_default),
+    createdBy: row.created_by || undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+export function mapAgreementFromDb(
+  row: DbAgreement,
+  clients: Client[] = [],
+  projects: Project[] = [],
+  leads: Lead[] = [],
+  signersByAgreement?: Map<string, AgreementSigner[]>
+): Agreement {
   const client = clients.find(c => c.id === row.client_id);
   const project = projects.find(p => p.id === row.project_id);
   const lead = leads.find(l => l.id === row.lead_id);
@@ -747,6 +985,18 @@ export function mapAgreementFromDb(row: DbAgreement, clients: Client[] = [], pro
     status: (row.status as AgreementStatus) || 'Draft',
     signedDate: sanitizeDateString(row.signed_date),
     fileUrl: row.file_url || undefined,
+    templateId: row.template_id || undefined,
+    signingMode: (row.signing_mode as any) || 'manual',
+    signingOrder: (row.signing_order as any) || 'parallel',
+    renderedBody: parseJsonField<AgreementTemplateBody | null>(row.rendered_body, null),
+    fields: parseJsonField<AgreementFieldSchema[]>(row.fields_json, []),
+    fieldValues: parseJsonField<Record<string, string | boolean>>(row.field_values_json, {}),
+    signedFileUrl: row.signed_file_url || undefined,
+    certificateHash: row.certificate_hash || undefined,
+    declinedReason: row.declined_reason || undefined,
+    sentAt: row.sent_at || undefined,
+    completedAt: row.completed_at || undefined,
+    signers: signersByAgreement?.get(row.id) || undefined,
     createdAt: row.created_at
   };
 }
@@ -793,6 +1043,8 @@ export function mapCredentialFromDb(row: DbCredential, clients: Client[] = [], p
     notes: row.notes || undefined,
     accessRoles: (row.access_roles as UserRole[]) || ['Super Admin', 'Admin'],
     environment: (row.environment as any) || 'Production',
+    rotationReminderDays: (row as any).rotation_reminder_days != null ? Number((row as any).rotation_reminder_days) : 90,
+    lastRotatedAt: (row as any).last_rotated_at || row.updated_at || row.created_at,
     status: (row.status as any) || 'Active',
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -886,14 +1138,16 @@ export function mapPartnerFromDb(row: DbPartner): Partner {
     termsAcceptedAt: row.terms_accepted_at || (row.payout_details as any)?.termsAcceptedAt || undefined,
     termsVersion: row.terms_version || (row.payout_details as any)?.termsVersion || undefined,
     isCustomRate: Boolean(row.is_custom_rate || (row.payout_details as any)?.isCustomRate),
-    customCommissionRate: row.custom_commission_rate !== null && row.custom_commission_rate !== undefined 
-      ? Number(row.custom_commission_rate) 
+    customCommissionRate: row.custom_commission_rate !== null && row.custom_commission_rate !== undefined
+      ? Number(row.custom_commission_rate)
       : ((row.payout_details as any)?.customCommissionRate ? Number((row.payout_details as any)?.customCommissionRate) : undefined),
     customRateReason: row.custom_rate_reason || (row.payout_details as any)?.customRateReason || undefined,
     customRateSetAt: row.custom_rate_set_at || (row.payout_details as any)?.customRateSetAt || undefined,
     customRateSetBy: row.custom_rate_set_by || (row.payout_details as any)?.customRateSetBy || undefined,
-    hasPassword: Boolean(row.password_hash || (row.payout_details as any)?.passwordHash),
-    passwordHash: row.password_hash || (row.payout_details as any)?.passwordHash || undefined,
+    primaryProductFocus: (row as any).primary_product_focus || undefined,
+    secondaryProductFocus: (row as any).secondary_product_focus || undefined,
+    sprintGoal: (row as any).sprint_goal || undefined,
+    hasPassword: Boolean((row as any).has_password || row.password_hash || (row.payout_details as any)?.passwordHash),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -906,6 +1160,13 @@ export function mapPartnerReferralFromDb(row: DbPartnerReferral, partners: Partn
   if (row.qualification) {
     try {
       qualification = typeof row.qualification === 'string' ? JSON.parse(row.qualification) : row.qualification;
+    } catch {}
+  }
+
+  let utrSubmissions = undefined;
+  if (row.utr_submissions) {
+    try {
+      utrSubmissions = typeof row.utr_submissions === 'string' ? JSON.parse(row.utr_submissions) : row.utr_submissions;
     } catch {}
   }
 
@@ -932,6 +1193,11 @@ export function mapPartnerReferralFromDb(row: DbPartnerReferral, partners: Partn
     nextFollowUpDate: row.next_follow_up_date ? String(row.next_follow_up_date).split('T')[0] : undefined,
     followUpCadenceDay: row.follow_up_cadence_day ? Number(row.follow_up_cadence_day) : 1,
     qualification,
+    demoRequestId: row.demo_request_id || undefined,
+    demoScheduledAt: row.demo_scheduled_at || undefined,
+    utrSubmissions,
+    driveFolderId: (row as any).drive_folder_id || undefined,
+    driveFolderUrl: (row as any).drive_folder_url || undefined,
     dealValue: Number(row.deal_value) || 0,
     totalPaid: Number(row.total_paid) || 0,
     pendingPayment: Number(row.pending_payment) || 0,
@@ -964,13 +1230,86 @@ export function mapPartnerEodReportFromDb(row: any): PartnerEodReport {
     city: row.city || undefined,
     primaryCategory: row.primary_category,
     secondaryCategory: row.secondary_category || undefined,
-    metrics: metrics || { targetCallsMade: 0, decisionMakersReached: 0, problemsIdentified: 0, demosScheduled: 0, paymentsCollected: 0, followUpsCompleted: 0 },
-    observations: observations || { objectionEncountered: '', whatWentWell: '', whereHelpNeeded: '', tomorrowPriority: '' },
+    metrics: metrics || {
+      researched: 0,
+      contactAttempts: 0,
+      meaningfulConversations: 0,
+      decisionMakersReached: 0,
+      qualifiedProspects: 0,
+      demosBooked: 0,
+      demosCompleted: 0,
+      proposalsRequested: 0,
+      followUpsCompleted: 0,
+      dealsWon: 0,
+      cashCollected: 0
+    },
+    observations: observations || {
+      bestIndustry: '',
+      commonObjections: '',
+      supportNeeded: '',
+      blockers: '',
+      tomorrowPriority: ''
+    },
     submittedAt: row.submitted_at || row.created_at,
     reviewedByAdmin: Boolean(row.reviewed_by_admin),
     adminFeedback: row.admin_feedback || undefined,
     reviewedAt: row.reviewed_at || undefined,
     reviewedBy: row.reviewed_by || undefined
+  };
+}
+
+export function mapDemoBookingRequestFromDb(row: any): DemoBookingRequest {
+  return {
+    id: row.id,
+    partnerId: row.partner_id,
+    partnerName: row.partner_name,
+    referralId: row.referral_id || '',
+    clientName: row.client_name,
+    company: row.company,
+    phone: row.phone || undefined,
+    city: row.city || undefined,
+    product: row.product,
+    currentProcess: row.current_process || '',
+    identifiedProblem: row.identified_problem || '',
+    attendees: row.attendees || '',
+    slotPreference1: row.slot_preference_1 || '',
+    slotPreference2: row.slot_preference_2 || undefined,
+    confirmedSlot: row.confirmed_slot || undefined,
+    meetingLink: row.meeting_link || undefined,
+    assignedTechLead: row.assigned_tech_lead || undefined,
+    status: (row.status as any) || 'Requested',
+    demoNotes: row.demo_notes || undefined,
+    nextStep: row.next_step || undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+export function mapGametapeReviewFromDb(row: any): PartnerGametapeReview {
+  let scores = row.scores;
+  if (typeof scores === 'string') {
+    try { scores = JSON.parse(scores); } catch { scores = {}; }
+  }
+  return {
+    id: row.id,
+    partnerId: row.partner_id,
+    partnerName: row.partner_name,
+    prospectBusiness: row.prospect_business,
+    callDate: row.call_date,
+    reviewerName: row.reviewer_name,
+    scores: scores || {
+      researchedBusiness: 3,
+      reachedDecisionMaker: 3,
+      relevantQuestions: 3,
+      listeningVsInterrupting: 3,
+      identifiedRealProblem: 3,
+      productClarity: 3,
+      definiteNextStep: 3,
+      crmHygiene: 3
+    },
+    overallNotes: row.overall_notes || '',
+    oneImprovementFocus: row.one_improvement_focus || '',
+    createdAt: row.created_at
   };
 }
 
@@ -985,15 +1324,56 @@ export function mapPartnerPayoutFromDb(row: DbPartnerPayout, partners: Partner[]
     paymentMethod: row.payment_method || 'UPI',
     transactionRef: row.transaction_ref || undefined,
     status: (row.status as any) || 'Completed',
+    tdsRate: (row as any).tds_rate != null ? Number((row as any).tds_rate) : undefined,
+    tdsAmount: (row as any).tds_amount != null ? Number((row as any).tds_amount) : undefined,
+    netDisbursed: (row as any).net_disbursed != null ? Number((row as any).net_disbursed) : undefined,
+    voucherNumber: (row as any).voucher_number || undefined,
+    utrNumber: (row as any).utr_number || undefined,
+    panTaxId: (row as any).pan_tax_id || undefined,
     notes: row.notes || undefined,
     createdAt: row.created_at
   };
 }
 
+const hasStaffToken = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token'));
+};
+
+const hasPartnerToken = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return Boolean(localStorage.getItem('agx_crm_partner_token') || sessionStorage.getItem('agx_crm_partner_token'));
+};
+
+const isPartnerRoute = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname || '';
+  const h = window.location.hash || '';
+  return p.startsWith('/partner') || h.startsWith('#partner');
+};
+
+const isPartnerContext = (): boolean => {
+  if (isPartnerRoute()) return hasPartnerToken();
+  return !hasStaffToken() && hasPartnerToken();
+};
+
 // --- Data Fetching & Sync Services ---
+let inFlightFetchPromise: Promise<any> | null = null;
+let lastSyncPollAt = 0;
+
+function isWorkspacePollEligible(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (isPartnerContext()) {
+    return Boolean(localStorage.getItem('agx_crm_partner_token') || sessionStorage.getItem('agx_crm_partner_token'));
+  }
+  const path = window.location.pathname || '';
+  const hash = window.location.hash || '';
+  const isStaffWorkspaceRoute = path.startsWith('/admin') || path.startsWith('/crm') || hash.startsWith('#admin') || hash.startsWith('#crm');
+  return isStaffWorkspaceRoute && Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token'));
+}
 
 export const crmService = {
-  // Connection Health
   async checkConnection(): Promise<{ ok: boolean; message?: string }> {
     try {
       const health = await apiClient.checkHealth();
@@ -1006,44 +1386,93 @@ export const crmService = {
     }
   },
 
-  // Storage Attachment Uploader (Native Node.js uploads)
-  async uploadAttachment(bucket: 'crm-documents' | 'crm-agreements' | 'crm-invoices' | 'crm-attachments', file: File, customPath?: string): Promise<{ publicUrl: string | null; error: Error | null }> {
-    return await apiClient.upload(bucket, file, customPath);
+  async uploadAttachment(
+    bucket: 'crm-documents' | 'crm-agreements' | 'crm-invoices' | 'crm-attachments',
+    file: File,
+    customPath?: string,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ publicUrl: string | null; error: Error | null }> {
+    return await apiClient.upload(bucket, file, customPath, extraHeaders);
   },
 
-  // Full Initial Fetch (From MySQL via Express /api/crm/all)
+  // Full Initial Fetch — Scoped cleanly by active Staff vs Partner identity (with 15s timeout & dedup)
   async fetchAllData() {
-    const apiRes = await apiClient.get<any>('/crm/all');
-    if (!apiRes || !apiRes.success || !apiRes.data) {
-      if (apiRes && (apiRes.deferred || apiRes.offline || apiRes.success)) {
-        return {
-          mysqlConnected: false,
-          isOfflineFallback: true,
-          profiles: undefined,
-          leads: undefined,
-          leadActivities: undefined,
-          clients: undefined,
-          projects: undefined,
-          tasks: undefined,
-          invoices: undefined,
-          quotations: undefined,
-          payments: undefined,
-          expenses: undefined,
-          agreements: undefined,
-          documents: undefined,
-          credentials: undefined,
-          events: undefined,
-          notifications: undefined,
-          auditLogs: undefined,
-          issues: undefined,
-          partners: undefined,
-          partnerReferrals: undefined,
-          partnerPayouts: undefined
-        };
-      }
-      throw new Error(apiRes?.error || 'Failed to fetch data from MySQL backend');
+    if (inFlightFetchPromise) {
+      return inFlightFetchPromise;
     }
-    const d = apiRes.data;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    inFlightFetchPromise = (async () => {
+      try {
+        lastSyncPollAt = Date.now();
+        if (isPartnerContext()) {
+          const pRes = await apiClient.get<any>('/partner/dashboard', {}, { signal: controller.signal });
+          if (!pRes || !pRes.success || !pRes.data) {
+            return { mysqlConnected: false, isOfflineFallback: true };
+          }
+          const pd = pRes.data;
+          const partnerList = pd.partner ? [mapPartnerFromDb({
+            ...pd.partner,
+            commission_rate: pd.partner.commissionRate,
+            referral_code: pd.partner.referralCode,
+            payout_method: pd.partner.payoutMethod,
+            payout_details: pd.partner.payoutDetails,
+            total_earnings: pd.partner.totalEarnings,
+            paid_earnings: pd.partner.paidEarnings,
+            pending_earnings: pd.partner.pendingEarnings,
+            terms_accepted: pd.partner.termsAccepted,
+            terms_accepted_at: pd.partner.termsAcceptedAt,
+            terms_version: pd.partner.termsVersion,
+            is_custom_rate: pd.partner.isCustomRate,
+            custom_commission_rate: pd.partner.customCommissionRate,
+            custom_rate_reason: pd.partner.customRateReason,
+            primary_product_focus: pd.partner.primaryProductFocus,
+            secondary_product_focus: pd.partner.secondaryProductFocus,
+            sprint_goal: pd.partner.sprintGoal,
+            has_password: pd.partner.hasPassword
+          } as any)] : [];
+          const partnerReferrals = (pd.referrals || []).map((r: any) => mapPartnerReferralFromDb(r, partnerList));
+          const partnerPayouts = (pd.payouts || []).map((p: any) => mapPartnerPayoutFromDb(p, partnerList));
+          const partnerEodReports = (pd.eodReports || []).map(mapPartnerEodReportFromDb);
+          const demoBookingRequests = (pd.demoRequests || []).map(mapDemoBookingRequestFromDb);
+          const gametapeReviews = (pd.gametapeReviews || []).map(mapGametapeReviewFromDb);
+          const leads = (pd.leads || []).map((l: any) => mapLeadFromDb(l, []));
+          const notifications = (pd.notifications || []).map(mapNotificationFromDb);
+          return {
+            mysqlConnected: true,
+            partners: partnerList,
+            partnerReferrals,
+            partnerPayouts,
+            partnerEodReports,
+            demoBookingRequests,
+            gametapeReviews,
+            leads,
+            notifications
+          };
+        }
+
+        const apiRes = await apiClient.get<any>('/crm/all', {}, { signal: controller.signal });
+        if (!apiRes || !apiRes.success || !apiRes.data) {
+          if (apiRes && apiRes.statusCode === 401) {
+            return {
+              mysqlConnected: false
+            };
+          }
+          throw new Error(apiRes?.error || 'Failed to fetch data from MySQL backend');
+        }
+        return this._mapCrmAllPayload(apiRes.data, Boolean(apiRes.mysqlConnected));
+      } finally {
+        clearTimeout(timeoutId);
+        inFlightFetchPromise = null;
+      }
+    })();
+
+    return inFlightFetchPromise;
+  },
+
+  _mapCrmAllPayload(d: any, mysqlConnected: boolean = true) {
     const leadActivities = (d.leadActivities || []).map(mapLeadActivityFromDb);
     const milestones = (d.milestones || []).map(mapMilestoneFromDb);
     const clients = (d.clients || []).filter((r: any) => !r.deleted_at).map(mapClientFromDb);
@@ -1053,7 +1482,18 @@ export const crmService = {
     const tasks = (d.tasks || []).filter((r: any) => !r.deleted_at).map((t: any) => mapTaskFromDb(t, clients, projects, leads));
     const payments = (d.payments || []).filter((r: any) => !r.deleted_at).map((p: any) => mapPaymentFromDb(p, clients, projects, invoices));
     const expenses = (d.expenses || []).filter((r: any) => !r.deleted_at).map((e: any) => mapExpenseFromDb(e, clients, projects));
-    const agreements = (d.agreements || []).filter((r: any) => !r.deleted_at).map((a: any) => mapAgreementFromDb(a, clients, projects, leads));
+    const rawSigners = (d.agreementSigners || []).filter((r: any) => !r.deleted_at).map(mapAgreementSignerFromDb);
+    const signersByAgreement = new Map<string, AgreementSigner[]>();
+    for (const s of rawSigners) {
+      const list = signersByAgreement.get(s.agreementId) || [];
+      list.push(s);
+      signersByAgreement.set(s.agreementId, list);
+    }
+    for (const list of signersByAgreement.values()) {
+      list.sort((a, b) => (a.signerOrder || 1) - (b.signerOrder || 1));
+    }
+    const agreementTemplates = (d.agreementTemplates || []).filter((r: any) => !r.deleted_at).map(mapAgreementTemplateFromDb);
+    const agreements = (d.agreements || []).filter((r: any) => !r.deleted_at).map((a: any) => mapAgreementFromDb(a, clients, projects, leads, signersByAgreement));
     const documents = (d.documents || []).filter((r: any) => !r.deleted_at).map((doc: any) => mapDocumentFromDb(doc, clients, projects, leads));
     const credentials = (d.credentials || []).filter((r: any) => !r.deleted_at).map((c: any) => mapCredentialFromDb(c, clients, projects));
     const events = (d.events || []).filter((r: any) => !r.deleted_at).map((e: any) => mapCalendarEventFromDb(e, leads));
@@ -1063,11 +1503,13 @@ export const crmService = {
     const partnerReferrals = (d.partnerReferrals || []).filter((r: any) => !r.deleted_at).map((r: any) => mapPartnerReferralFromDb(r, partners));
     const partnerPayouts = (d.partnerPayouts || []).filter((r: any) => !r.deleted_at).map((p: any) => mapPartnerPayoutFromDb(p, partners));
     const partnerEodReports = (d.partnerEodReports || []).filter((r: any) => !r.deleted_at).map(mapPartnerEodReportFromDb);
+    const demoBookingRequests = (d.demoBookingRequests || []).filter((r: any) => !r.deleted_at).map(mapDemoBookingRequestFromDb);
+    const gametapeReviews = (d.gametapeReviews || []).filter((r: any) => !r.deleted_at).map(mapGametapeReviewFromDb);
     const quotations = (d.quotations || []).filter((r: any) => !r.deleted_at).map((q: any) => mapQuotationFromDb(q, leads, clients, projects));
     const issues = (d.issues || []).filter((r: any) => !r.deleted_at).map(mapIssueFromDb);
 
     return {
-      mysqlConnected: Boolean(apiRes.mysqlConnected),
+      mysqlConnected,
       profiles: (d.profiles || []).map(mapProfileFromDb),
       leads,
       leadActivities,
@@ -1079,6 +1521,7 @@ export const crmService = {
       payments,
       expenses,
       agreements,
+      agreementTemplates,
       documents,
       credentials,
       events,
@@ -1088,31 +1531,31 @@ export const crmService = {
       partners,
       partnerReferrals,
       partnerPayouts,
-      partnerEodReports
+      partnerEodReports,
+      demoBookingRequests,
+      gametapeReviews
     };
   },
 
-  // Soft Delete helper
   async softDelete(tableName: string, id: string): Promise<void> {
     const res = await apiClient.delete(`/crm/${tableName}/${id}`);
     if (!res.success) {
-      console.warn(`Soft delete warning on ${tableName}:`, res.error);
+      throw new Error(res.error || `Failed to delete record from ${tableName}`);
     }
   },
 
-  // Restore soft-deleted record
   async restore(tableName: string, id: string): Promise<void> {
     const res = await apiClient.post(`/crm/${tableName}/restore/${id}`, {});
     if (!res.success) {
-      console.warn(`Restore warning on ${tableName}:`, res.error);
+      throw new Error(res.error || `Failed to restore record in ${tableName}`);
     }
   },
 
-  // Atomic Number Sequence Generators
   async generateNextInvoiceNumber(): Promise<string> {
     try {
       const res = await apiClient.get<any>('/crm/next-number/invoice');
-      if (res?.success && res.data?.number) return res.data.number;
+      const num = (res as any)?.number || res?.data?.number;
+      if (res?.success && num) return num;
     } catch (_) {}
     const year = new Date().getFullYear();
     const rand = Math.floor(1000 + Math.random() * 9000);
@@ -1122,7 +1565,8 @@ export const crmService = {
   async generateNextQuotationNumber(): Promise<string> {
     try {
       const res = await apiClient.get<any>('/crm/next-number/quotation');
-      if (res?.success && res.data?.number) return res.data.number;
+      const num = (res as any)?.number || res?.data?.number;
+      if (res?.success && num) return num;
     } catch (_) {}
     const year = new Date().getFullYear();
     const rand = Math.floor(1000 + Math.random() * 9000);
@@ -1145,6 +1589,12 @@ export const crmService = {
       assigned_to: lead.assignedTo,
       priority: lead.priority,
       status: lead.status,
+      sop_stage: lead.sopStage || 'Prospect Identified',
+      product_category: lead.productCategory || null,
+      budget_range: lead.budgetRange || null,
+      qualification: lead.qualification || null,
+      problem_identified: lead.problemIdentified || null,
+      current_process: lead.currentProcess || null,
       next_follow_up: lead.nextFollowUp || null,
       notes: lead.notes || null,
       partner_id: lead.partnerId || null,
@@ -1175,6 +1625,12 @@ export const crmService = {
     if (updates.assignedTo !== undefined) payload.assigned_to = updates.assignedTo;
     if (updates.priority !== undefined) payload.priority = updates.priority;
     if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.sopStage !== undefined) payload.sop_stage = updates.sopStage;
+    if (updates.productCategory !== undefined) payload.product_category = updates.productCategory;
+    if (updates.budgetRange !== undefined) payload.budget_range = updates.budgetRange;
+    if (updates.qualification !== undefined) payload.qualification = updates.qualification;
+    if (updates.problemIdentified !== undefined) payload.problem_identified = updates.problemIdentified;
+    if (updates.currentProcess !== undefined) payload.current_process = updates.currentProcess;
     if (updates.nextFollowUp !== undefined) payload.next_follow_up = updates.nextFollowUp;
     if (updates.notes !== undefined) payload.notes = updates.notes;
     if (updates.lossReason !== undefined) payload.loss_reason = updates.lossReason;
@@ -1205,16 +1661,29 @@ export const crmService = {
     return items.map(mapLeadActivityFromDb);
   },
 
-  async createLeadActivity(activity: { leadId: string; userName: string; activityType: LeadActivityType; notes: string }): Promise<LeadActivity> {
-    const payload = {
+  async createLeadActivity(activity: { id?: string; leadId: string; userName: string; activityType: LeadActivityType; notes: string }): Promise<LeadActivity> {
+    const payload: any = {
       lead_id: activity.leadId,
       user_name: activity.userName,
       activity_type: activity.activityType,
       notes: activity.notes
     };
+    if (activity.id) payload.id = activity.id;
     const res = await apiClient.post<any>('/crm/lead-activities', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create lead activity');
-    return mapLeadActivityFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapLeadActivityFromDb(res.data || { ...payload, id: res.id || activity.id, created_at: new Date().toISOString() });
+  },
+
+  async updateLeadActivity(id: string, updates: Partial<{ activityType: LeadActivityType; notes: string }>): Promise<void> {
+    const payload: any = {};
+    if (updates.activityType !== undefined) payload.activity_type = updates.activityType;
+    if (updates.notes !== undefined) payload.notes = updates.notes;
+    const res = await apiClient.put(`/crm/lead-activities/${id}`, payload);
+    if (!res.success) throw new Error(res.error || 'Failed to update lead activity');
+  },
+
+  async deleteLeadActivity(id: string): Promise<void> {
+    await this.softDelete('lead_activities', id);
   },
 
   // --- Clients CRUD ---
@@ -1278,8 +1747,8 @@ export const crmService = {
   },
 
   // --- Projects & Milestones CRUD ---
-  async createProject(project: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>): Promise<Project> {
-    const payload = {
+  async createProject(project: Omit<Project, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<Project> {
+    const payload: any = {
       name: project.name,
       client_id: project.clientId || null,
       client_name: project.clientName || null,
@@ -1288,17 +1757,21 @@ export const crmService = {
       assigned_team: project.assignedTeam || [],
       start_date: project.startDate || null,
       due_date: project.dueDate || null,
+      delivery_date: project.deliveryDate || null,
       project_value: project.projectValue,
       received_amount: project.receivedAmount,
       pending_amount: project.pendingAmount,
       status: project.status,
       priority: project.priority,
       progress: project.progress,
-      description: project.description || null
+      description: project.description || null,
+      portal_token: project.portalToken || null,
+      portal_enabled: project.portalEnabled !== false
     };
+    if (project.id) payload.id = project.id;
     const res = await apiClient.post<any>('/crm/projects', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create project');
-    return mapProjectFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() }, []);
+    return mapProjectFromDb(res.data || { ...payload, id: res.id || project.id, created_at: new Date().toISOString() }, []);
   },
 
   async updateProject(id: string, updates: Partial<Project>): Promise<void> {
@@ -1311,6 +1784,7 @@ export const crmService = {
     if (updates.assignedTeam !== undefined) payload.assigned_team = updates.assignedTeam;
     if (updates.startDate !== undefined) payload.start_date = updates.startDate;
     if (updates.dueDate !== undefined) payload.due_date = updates.dueDate;
+    if (updates.deliveryDate !== undefined) payload.delivery_date = updates.deliveryDate || null;
     if (updates.projectValue !== undefined) payload.project_value = updates.projectValue;
     if (updates.receivedAmount !== undefined) payload.received_amount = updates.receivedAmount;
     if (updates.pendingAmount !== undefined) payload.pending_amount = updates.pendingAmount;
@@ -1318,6 +1792,8 @@ export const crmService = {
     if (updates.priority !== undefined) payload.priority = updates.priority;
     if (updates.progress !== undefined) payload.progress = updates.progress;
     if (updates.description !== undefined) payload.description = updates.description;
+    if (updates.portalToken !== undefined) payload.portal_token = updates.portalToken;
+    if (updates.portalEnabled !== undefined) payload.portal_enabled = updates.portalEnabled;
 
     const res = await apiClient.put(`/crm/projects/${id}`, payload);
     if (!res.success) throw new Error(res.error || 'Failed to update project');
@@ -1334,8 +1810,8 @@ export const crmService = {
     await this.softDelete('projects', id);
   },
 
-  async createMilestone(milestone: Omit<ProjectMilestone, 'id'>): Promise<ProjectMilestone> {
-    const payload = {
+  async createMilestone(milestone: Omit<ProjectMilestone, 'id'> & { id?: string }): Promise<ProjectMilestone> {
+    const payload: any = {
       project_id: milestone.projectId,
       title: milestone.title,
       due_date: milestone.dueDate || null,
@@ -1345,9 +1821,10 @@ export const crmService = {
       invoice_id: milestone.invoiceId || null,
       is_invoiced: milestone.isBilled || false
     };
+    if (milestone.id) payload.id = milestone.id;
     const res = await apiClient.post<any>('/crm/project_milestones', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create milestone');
-    return mapMilestoneFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapMilestoneFromDb(res.data || { ...payload, id: res.id || milestone.id, created_at: new Date().toISOString() });
   },
 
   async createMilestonesBatch(milestones: Omit<ProjectMilestone, 'id'>[]): Promise<ProjectMilestone[]> {
@@ -1371,6 +1848,7 @@ export const crmService = {
   async updateMilestone(id: string, updates: Partial<ProjectMilestone>): Promise<void> {
     const payload: any = {};
     if (updates.title !== undefined) payload.title = updates.title;
+    if (updates.description !== undefined) payload.description = updates.description;
     if (updates.dueDate !== undefined) payload.due_date = updates.dueDate;
     if (updates.status !== undefined) payload.status = updates.status;
     if (updates.progress !== undefined) payload.progress = updates.progress;
@@ -1387,24 +1865,28 @@ export const crmService = {
   },
 
   // --- Tasks CRUD ---
-  async createTask(task: Omit<Task, 'id' | 'createdAt' | 'updatedAt'>): Promise<Task> {
-    const payload = {
+  async createTask(task: Omit<Task, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<Task> {
+    const payload: any = {
       title: task.title,
       description: task.description || null,
       client_id: task.clientId || null,
       project_id: task.projectId || null,
       lead_id: task.leadId || null,
+      origin_issue_id: task.originIssueId || null,
       assigned_to: task.assignedTo || null,
       priority: task.priority,
       status: task.status,
       start_date: task.startDate || null,
       due_date: task.dueDate || null,
       estimated_hours: task.estimatedHours,
-      actual_hours: task.actualHours
+      actual_hours: task.actualHours,
+      subtasks: task.subtasks || [],
+      comments: task.comments || []
     };
+    if (task.id) payload.id = task.id;
     const res = await apiClient.post<any>('/crm/tasks', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create task');
-    return mapTaskFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapTaskFromDb(res.data || { ...payload, id: res.id || task.id, created_at: new Date().toISOString() });
   },
 
   async updateTask(id: string, updates: Partial<Task>): Promise<void> {
@@ -1421,6 +1903,8 @@ export const crmService = {
     if (updates.dueDate !== undefined) payload.due_date = updates.dueDate;
     if (updates.estimatedHours !== undefined) payload.estimated_hours = updates.estimatedHours;
     if (updates.actualHours !== undefined) payload.actual_hours = updates.actualHours;
+    if (updates.subtasks !== undefined) payload.subtasks = updates.subtasks;
+    if (updates.comments !== undefined) payload.comments = updates.comments;
 
     const res = await apiClient.put(`/crm/tasks/${id}`, payload);
     if (!res.success) throw new Error(res.error || 'Failed to update task');
@@ -1436,14 +1920,22 @@ export const crmService = {
   },
 
   // --- Quotations CRUD ---
-  async createQuotation(quotation: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'>): Promise<Quotation> {
+  async createQuotation(quotation: Omit<Quotation, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<Quotation> {
     const isGst = quotation.isGst !== false;
-    const payload = {
+    const payload: any = {
       quotation_number: quotation.quotationNumber,
+      currency: quotation.currency || 'INR',
       lead_id: quotation.leadId || null,
       lead_name: quotation.leadName || null,
       client_id: quotation.clientId || null,
       client_name: quotation.clientName,
+      recipient_name: quotation.recipientName || quotation.contactPerson || quotation.clientName || quotation.leadName || null,
+      company_name: quotation.companyName || null,
+      service_title: quotation.serviceTitle || null,
+      target_type: quotation.targetType || (quotation.leadId && !quotation.clientId ? 'Lead' : 'Client'),
+      client_email: quotation.clientEmail || null,
+      client_address: quotation.clientAddress || null,
+      contact_person: quotation.contactPerson || null,
       project_id: quotation.projectId || null,
       project_name: quotation.projectName || null,
       issue_date: quotation.issueDate,
@@ -1467,18 +1959,27 @@ export const crmService = {
       notes: quotation.notes || null,
       terms_conditions: quotation.termsConditions || null
     };
+    if (quotation.id) payload.id = quotation.id;
     const res = await apiClient.post<any>('/crm/quotations', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create quotation');
-    return mapQuotationFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapQuotationFromDb(res.data || { ...payload, id: res.id || quotation.id, created_at: new Date().toISOString() });
   },
 
   async updateQuotation(id: string, updates: Partial<Quotation>): Promise<void> {
     const payload: any = { updated_at: new Date().toISOString() };
     if (updates.quotationNumber !== undefined) payload.quotation_number = updates.quotationNumber;
+    if (updates.currency !== undefined) payload.currency = updates.currency;
     if (updates.leadId !== undefined) payload.lead_id = updates.leadId || null;
     if (updates.leadName !== undefined) payload.lead_name = updates.leadName || null;
     if (updates.clientId !== undefined) payload.client_id = updates.clientId || null;
     if (updates.clientName !== undefined) payload.client_name = updates.clientName;
+    if (updates.recipientName !== undefined) payload.recipient_name = updates.recipientName || null;
+    if (updates.companyName !== undefined) payload.company_name = updates.companyName || null;
+    if (updates.serviceTitle !== undefined) payload.service_title = updates.serviceTitle || null;
+    if (updates.targetType !== undefined) payload.target_type = updates.targetType || null;
+    if (updates.clientEmail !== undefined) payload.client_email = updates.clientEmail || null;
+    if (updates.clientAddress !== undefined) payload.client_address = updates.clientAddress || null;
+    if (updates.contactPerson !== undefined) payload.contact_person = updates.contactPerson || null;
     if (updates.projectId !== undefined) payload.project_id = updates.projectId || null;
     if (updates.projectName !== undefined) payload.project_name = updates.projectName || null;
     if (updates.issueDate !== undefined) payload.issue_date = updates.issueDate;
@@ -1511,12 +2012,17 @@ export const crmService = {
   },
 
   // --- Invoices CRUD ---
-  async createInvoice(invoice: Omit<Invoice, 'id' | 'createdAt'>): Promise<Invoice> {
+  async createInvoice(invoice: Omit<Invoice, 'id' | 'createdAt'> & { id?: string }): Promise<Invoice> {
     const isGst = invoice.isGst !== false;
-    const payload = {
+    const payload: any = {
       invoice_number: invoice.invoiceNumber,
+      currency: invoice.currency || 'INR',
       client_id: invoice.clientId || null,
       client_name: invoice.clientName,
+      recipient_name: invoice.recipientName || invoice.contactPerson || invoice.clientName || null,
+      contact_person: invoice.contactPerson || null,
+      client_email: invoice.clientEmail || null,
+      client_address: invoice.clientAddress || null,
       project_id: invoice.projectId || null,
       quotation_id: invoice.quotationId || null,
       quotation_number: invoice.quotationNumber || null,
@@ -1538,17 +2044,30 @@ export const crmService = {
       paid_amount: invoice.paidAmount,
       status: invoice.status,
       notes: invoice.notes || null,
-      terms_conditions: invoice.termsConditions || null
+      terms_conditions: invoice.termsConditions || null,
+      is_recurring: Boolean(invoice.isRecurring),
+      recurring_interval: invoice.recurringInterval || null,
+      next_recurrence_date: invoice.nextRecurringDate || null,
+      credit_note_number: invoice.documentKind === 'Credit Note' ? invoice.invoiceNumber : null,
+      refund_amount: invoice.documentKind === 'Credit Note' ? invoice.total : null,
+      parent_invoice_id: invoice.creditNoteForInvoiceId || invoice.parentRecurringId || null,
+      reminder_log: invoice.reminderHistory || []
     };
+    if (invoice.id) payload.id = invoice.id;
     const res = await apiClient.post<any>('/crm/invoices', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create invoice');
-    return mapInvoiceFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapInvoiceFromDb(res.data || { ...payload, id: res.id || invoice.id, created_at: new Date().toISOString() });
   },
 
   async updateInvoice(id: string, updates: Partial<Invoice>): Promise<void> {
     const payload: any = {};
     if (updates.invoiceNumber !== undefined) payload.invoice_number = updates.invoiceNumber;
+    if (updates.currency !== undefined) payload.currency = updates.currency;
     if (updates.clientName !== undefined) payload.client_name = updates.clientName;
+    if (updates.recipientName !== undefined) payload.recipient_name = updates.recipientName;
+    if (updates.contactPerson !== undefined) payload.contact_person = updates.contactPerson;
+    if (updates.clientEmail !== undefined) payload.client_email = updates.clientEmail;
+    if (updates.clientAddress !== undefined) payload.client_address = updates.clientAddress;
     if (updates.clientId !== undefined) payload.client_id = updates.clientId;
     if (updates.projectId !== undefined) payload.project_id = updates.projectId;
     if (updates.quotationId !== undefined) payload.quotation_id = updates.quotationId;
@@ -1572,6 +2091,16 @@ export const crmService = {
     if (updates.status !== undefined) payload.status = updates.status;
     if (updates.notes !== undefined) payload.notes = updates.notes;
     if (updates.termsConditions !== undefined) payload.terms_conditions = updates.termsConditions;
+    if (updates.isRecurring !== undefined) payload.is_recurring = updates.isRecurring;
+    if (updates.recurringInterval !== undefined) payload.recurring_interval = updates.recurringInterval;
+    if (updates.nextRecurringDate !== undefined) payload.next_recurrence_date = updates.nextRecurringDate;
+    if (updates.documentKind !== undefined) {
+      payload.credit_note_number = updates.documentKind === 'Credit Note' ? (updates.invoiceNumber || 'CN') : null;
+    }
+    if (updates.creditNoteForInvoiceId !== undefined || updates.parentRecurringId !== undefined) {
+      payload.parent_invoice_id = updates.creditNoteForInvoiceId || updates.parentRecurringId || null;
+    }
+    if (updates.reminderHistory !== undefined) payload.reminder_log = updates.reminderHistory;
 
     const res = await apiClient.put(`/crm/invoices/${id}`, payload);
     if (!res.success) throw new Error(res.error || 'Failed to update invoice');
@@ -1582,8 +2111,8 @@ export const crmService = {
   },
 
   // --- Payments CRUD ---
-  async recordPayment(payment: Omit<Payment, 'id' | 'createdAt'>): Promise<Payment> {
-    const payload = {
+  async recordPayment(payment: Omit<Payment, 'id' | 'createdAt'> & { id?: string }): Promise<Payment> {
+    const payload: any = {
       invoice_id: payment.invoiceId || null,
       client_id: payment.clientId || null,
       project_id: payment.projectId || null,
@@ -1594,9 +2123,22 @@ export const crmService = {
       status: payment.status,
       notes: payment.notes || null
     };
+    if (payment.id) payload.id = payment.id;
     const res = await apiClient.post<any>('/crm/payments', payload);
     if (!res.success) throw new Error(res.error || 'Failed to record payment');
-    return mapPaymentFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapPaymentFromDb(res.data || { ...payload, id: res.id || payment.id, created_at: new Date().toISOString() });
+  },
+
+  async updatePayment(id: string, updates: Partial<Payment>): Promise<void> {
+    const payload: any = {};
+    if (updates.amount !== undefined) payload.amount = updates.amount;
+    if (updates.paymentDate !== undefined) payload.payment_date = updates.paymentDate;
+    if (updates.paymentMethod !== undefined) payload.payment_method = updates.paymentMethod;
+    if (updates.transactionId !== undefined) payload.transaction_id = updates.transactionId;
+    if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.notes !== undefined) payload.notes = updates.notes;
+    const res = await apiClient.put(`/crm/payments/${id}`, payload);
+    if (!res.success) throw new Error(res.error || 'Failed to update payment');
   },
 
   async deletePayment(id: string): Promise<void> {
@@ -1605,8 +2147,8 @@ export const crmService = {
   },
 
   // --- Expenses CRUD ---
-  async createExpense(expense: Omit<Expense, 'id' | 'createdAt'>): Promise<Expense> {
-    const payload = {
+  async createExpense(expense: Omit<Expense, 'id' | 'createdAt'> & { id?: string }): Promise<Expense> {
+    const payload: any = {
       category: expense.category,
       amount: expense.amount,
       expense_date: expense.expenseDate,
@@ -1618,9 +2160,25 @@ export const crmService = {
       approved_by: expense.approvedBy || null,
       status: expense.status
     };
+    if (expense.id) payload.id = expense.id;
     const res = await apiClient.post<any>('/crm/expenses', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create expense');
-    return mapExpenseFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapExpenseFromDb(res.data || { ...payload, id: res.id || expense.id, created_at: new Date().toISOString() });
+  },
+
+  async updateExpense(id: string, updates: Partial<Expense>): Promise<void> {
+    const payload: any = {};
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.amount !== undefined) payload.amount = updates.amount;
+    if (updates.expenseDate !== undefined) payload.expense_date = updates.expenseDate;
+    if (updates.vendor !== undefined) payload.vendor = updates.vendor;
+    if (updates.description !== undefined) payload.description = updates.description;
+    if (updates.paymentMethod !== undefined) payload.payment_method = updates.paymentMethod;
+    if (updates.clientId !== undefined) payload.client_id = updates.clientId || null;
+    if (updates.projectId !== undefined) payload.project_id = updates.projectId || null;
+    if (updates.status !== undefined) payload.status = updates.status;
+    const res = await apiClient.put(`/crm/expenses/${id}`, payload);
+    if (!res.success) throw new Error(res.error || 'Failed to update expense');
   },
 
   async deleteExpense(id: string): Promise<void> {
@@ -1628,8 +2186,8 @@ export const crmService = {
   },
 
   // --- Agreements CRUD ---
-  async createAgreement(agreement: Omit<Agreement, 'id' | 'createdAt'>): Promise<Agreement> {
-    const payload = {
+  async createAgreement(agreement: Omit<Agreement, 'id' | 'createdAt'> & { id?: string }): Promise<Agreement> {
+    const payload: any = {
       name: agreement.name,
       agreement_type: agreement.agreementType,
       client_id: agreement.clientId || null,
@@ -1640,11 +2198,18 @@ export const crmService = {
       commercial_value: agreement.commercialValue,
       status: agreement.status,
       signed_date: agreement.signedDate || null,
-      file_url: agreement.fileUrl || null
+      file_url: agreement.fileUrl || null,
+      template_id: agreement.templateId || null,
+      signing_mode: agreement.signingMode || 'manual',
+      signing_order: agreement.signingOrder || 'parallel',
+      rendered_body: agreement.renderedBody ?? null,
+      fields_json: agreement.fields ?? null,
+      field_values_json: agreement.fieldValues ?? null
     };
+    if (agreement.id) payload.id = agreement.id;
     const res = await apiClient.post<any>('/crm/agreements', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create agreement');
-    return mapAgreementFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapAgreementFromDb(res.data || { ...payload, id: res.id || agreement.id, created_at: new Date().toISOString() });
   },
 
   async updateAgreement(id: string, updates: Partial<Agreement>): Promise<void> {
@@ -1654,10 +2219,18 @@ export const crmService = {
     if (updates.clientId !== undefined) payload.client_id = updates.clientId;
     if (updates.projectId !== undefined) payload.project_id = updates.projectId;
     if (updates.leadId !== undefined) payload.lead_id = updates.leadId;
+    if (updates.startDate !== undefined) payload.start_date = updates.startDate || null;
+    if (updates.expiryDate !== undefined) payload.expiry_date = updates.expiryDate || null;
     if (updates.commercialValue !== undefined) payload.commercial_value = updates.commercialValue;
     if (updates.status !== undefined) payload.status = updates.status;
     if (updates.signedDate !== undefined) payload.signed_date = updates.signedDate;
     if (updates.fileUrl !== undefined) payload.file_url = updates.fileUrl;
+    if (updates.templateId !== undefined) payload.template_id = updates.templateId;
+    if (updates.signingMode !== undefined) payload.signing_mode = updates.signingMode;
+    if (updates.signingOrder !== undefined) payload.signing_order = updates.signingOrder;
+    if (updates.renderedBody !== undefined) payload.rendered_body = updates.renderedBody;
+    if (updates.fields !== undefined) payload.fields_json = updates.fields;
+    if (updates.fieldValues !== undefined) payload.field_values_json = updates.fieldValues;
 
     const res = await apiClient.put(`/crm/agreements/${id}`, payload);
     if (!res.success) throw new Error(res.error || 'Failed to update agreement');
@@ -1667,9 +2240,198 @@ export const crmService = {
     await this.softDelete('agreements', id);
   },
 
+  // --- Agreement Templates & E-Signature Workflow ---
+  async createAgreementTemplate(tpl: Omit<AgreementTemplate, 'id' | 'createdAt'> & { id?: string }): Promise<AgreementTemplate> {
+    const payload: any = {
+      name: tpl.name,
+      description: tpl.description || null,
+      category: tpl.category,
+      source_type: tpl.sourceType || 'smart_html',
+      template_body: tpl.templateBody ?? null,
+      file_url: tpl.fileUrl || null,
+      page_count: tpl.pageCount || 1,
+      roles_json: tpl.roles || [],
+      fields_json: tpl.fields || [],
+      is_default: tpl.isDefault ? 1 : 0,
+      created_by: tpl.createdBy || null
+    };
+    if (tpl.id) payload.id = tpl.id;
+    const res = await apiClient.post<any>('/crm/agreement_templates', payload);
+    if (!res.success) throw new Error(res.error || 'Failed to create agreement template');
+    return mapAgreementTemplateFromDb(res.data || { ...payload, id: res.id || tpl.id, created_at: new Date().toISOString() });
+  },
+
+  async updateAgreementTemplate(id: string, updates: Partial<AgreementTemplate>): Promise<AgreementTemplate> {
+    const payload: any = {};
+    if (updates.name !== undefined) payload.name = updates.name;
+    if (updates.description !== undefined) payload.description = updates.description;
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.sourceType !== undefined) payload.source_type = updates.sourceType;
+    if (updates.templateBody !== undefined) payload.template_body = updates.templateBody;
+    if (updates.fileUrl !== undefined) payload.file_url = updates.fileUrl;
+    if (updates.pageCount !== undefined) payload.page_count = updates.pageCount;
+    if (updates.roles !== undefined) payload.roles_json = updates.roles;
+    if (updates.fields !== undefined) payload.fields_json = updates.fields;
+    if (updates.isDefault !== undefined) payload.is_default = updates.isDefault ? 1 : 0;
+    const res = await apiClient.put<any>(`/crm/agreement_templates/${id}`, payload);
+    if (!res.success) throw new Error(res.error || 'Failed to update agreement template');
+    return mapAgreementTemplateFromDb(res.data);
+  },
+
+  async deleteAgreementTemplate(id: string): Promise<void> {
+    await this.softDelete('agreement_templates', id);
+  },
+
+  async sendAgreementForSigning(
+    agreementId: string,
+    payload: {
+      signingOrder?: 'parallel' | 'sequential';
+      autoStampAgx?: boolean;
+      agxSignerName?: string;
+      agxSignerEmail?: string;
+      agxSignatureUrl?: string;
+      renderedBody?: AgreementTemplateBody | null;
+      fields?: AgreementFieldSchema[];
+      fieldValues?: Record<string, string | boolean>;
+      signers: Array<{
+        roleId: string;
+        roleName: string;
+        signerOrder?: number;
+        name: string;
+        email: string;
+        phone?: string;
+        company?: string;
+      }>;
+    }
+  ): Promise<{ agreement: Agreement; signers: AgreementSigner[]; events: AgreementEvent[] }> {
+    const res = await apiClient.post<any>(`/crm/agreements/${encodeURIComponent(agreementId)}/send`, payload);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to send agreement for signature');
+    }
+    const mappedSigners = (res.data.signers || []).map(mapAgreementSignerFromDb);
+    const signersMap = new Map<string, AgreementSigner[]>([[agreementId, mappedSigners]]);
+    return {
+      agreement: mapAgreementFromDb(res.data.agreement, [], [], [], signersMap),
+      signers: mappedSigners,
+      events: (res.data.events || []).map(mapAgreementEventFromDb)
+    };
+  },
+
+  async voidAgreementSigning(agreementId: string, reason?: string): Promise<Agreement> {
+    const res = await apiClient.post<any>(`/crm/agreements/${encodeURIComponent(agreementId)}/void`, { reason });
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to void agreement');
+    }
+    const mappedSigners = (res.data.signers || []).map(mapAgreementSignerFromDb);
+    const signersMap = new Map<string, AgreementSigner[]>([[agreementId, mappedSigners]]);
+    return mapAgreementFromDb(res.data.agreement, [], [], [], signersMap);
+  },
+
+  async fetchAgreementCertificate(agreementId: string): Promise<{
+    agreement: Agreement;
+    signers: AgreementSigner[];
+    events: AgreementEvent[];
+  }> {
+    const res = await apiClient.get<any>(`/crm/agreements/${encodeURIComponent(agreementId)}/certificate`);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to load agreement signing certificate');
+    }
+    const mappedSigners = (res.data.signers || []).map(mapAgreementSignerFromDb);
+    const signersMap = new Map<string, AgreementSigner[]>([[agreementId, mappedSigners]]);
+    return {
+      agreement: mapAgreementFromDb(res.data.agreement, [], [], [], signersMap),
+      signers: mappedSigners,
+      events: (res.data.events || []).map(mapAgreementEventFromDb)
+    };
+  },
+
+  async fetchPublicSigningSession(token: string): Promise<{
+    agreement: Agreement;
+    signer: AgreementSigner;
+    allSigners: Array<{
+      id: string;
+      roleId: string;
+      roleName: string;
+      signerOrder: number;
+      name: string;
+      status: string;
+      signedAt?: string;
+      signatureData?: string;
+      signatureType?: string;
+      fieldValues?: Record<string, string | boolean>;
+    }>;
+    events: AgreementEvent[];
+    canSignNow: boolean;
+    waitingForPreviousSigner?: string;
+  }> {
+    const res = await apiClient.get<any>(`/sign/${encodeURIComponent(token.trim())}`);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Invalid or expired signing link');
+    }
+    const d = res.data;
+    const mappedSigner = mapAgreementSignerFromDb(d.signer);
+    const mappedAllSigners = (d.allSigners || []).map((s: any) => ({
+      id: s.id,
+      roleId: s.role_id || s.roleId || 'client',
+      roleName: s.role_name || s.roleName || 'Signer',
+      signerOrder: Number(s.signer_order ?? s.signerOrder ?? 1),
+      name: s.name,
+      status: s.status,
+      signedAt: s.signed_at || s.signedAt || undefined,
+      signatureData: s.signature_data || s.signatureData || undefined,
+      signatureType: s.signature_type || s.signatureType || undefined,
+      fieldValues: parseJsonField<Record<string, string | boolean>>(s.field_values_json ?? s.fieldValues, {})
+    }));
+    const signersMap = new Map<string, AgreementSigner[]>([[d.agreement.id, [mappedSigner]]]);
+    return {
+      agreement: mapAgreementFromDb(d.agreement, [], [], [], signersMap),
+      signer: mappedSigner,
+      allSigners: mappedAllSigners,
+      events: (d.events || []).map(mapAgreementEventFromDb),
+      canSignNow: Boolean(d.canSignNow),
+      waitingForPreviousSigner: d.waitingForPreviousSigner || undefined
+    };
+  },
+
+  async submitPublicSignature(
+    token: string,
+    payload: {
+      signatureData: string;
+      signatureType: 'draw' | 'type' | 'upload';
+      fieldValues: Record<string, string | boolean>;
+      signerNameOverride?: string;
+    }
+  ): Promise<{
+    agreement: Agreement;
+    signer: AgreementSigner;
+    events: AgreementEvent[];
+    completed: boolean;
+  }> {
+    const res = await apiClient.post<any>(`/sign/${encodeURIComponent(token.trim())}/submit`, payload);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to record signature');
+    }
+    const d = res.data;
+    const mappedSigner = mapAgreementSignerFromDb(d.signer);
+    const signersMap = new Map<string, AgreementSigner[]>([[d.agreement.id, (d.allSigners || [d.signer]).map(mapAgreementSignerFromDb)]]);
+    return {
+      agreement: mapAgreementFromDb(d.agreement, [], [], [], signersMap),
+      signer: mappedSigner,
+      events: (d.events || []).map(mapAgreementEventFromDb),
+      completed: Boolean(d.completed)
+    };
+  },
+
+  async declinePublicSignature(token: string, reason: string): Promise<void> {
+    const res = await apiClient.post<any>(`/sign/${encodeURIComponent(token.trim())}/decline`, { reason });
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to decline agreement');
+    }
+  },
+
   // --- Documents CRUD ---
-  async createDocument(doc: Omit<DocumentItem, 'id' | 'createdAt'>): Promise<DocumentItem> {
-    const payload = {
+  async createDocument(doc: Omit<DocumentItem, 'id' | 'createdAt'> & { id?: string }): Promise<DocumentItem> {
+    const payload: any = {
       title: doc.title,
       doc_type: doc.docType,
       client_id: doc.clientId || null,
@@ -1679,9 +2441,10 @@ export const crmService = {
       file_size: doc.fileSize,
       uploaded_by: doc.uploadedBy
     };
+    if (doc.id) payload.id = doc.id;
     const res = await apiClient.post<any>('/crm/documents', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create document');
-    return mapDocumentFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapDocumentFromDb(res.data || { ...payload, id: res.id || doc.id, created_at: new Date().toISOString() });
   },
 
   async deleteDocument(id: string): Promise<void> {
@@ -1689,8 +2452,8 @@ export const crmService = {
   },
 
   // --- Credentials Vault CRUD ---
-  async createCredential(cred: Omit<CredentialVaultItem, 'id' | 'createdAt' | 'updatedAt'>): Promise<CredentialVaultItem> {
-    const payload = {
+  async createCredential(cred: Omit<CredentialVaultItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<CredentialVaultItem> {
+    const payload: any = {
       platform_name: cred.platformName,
       service_url: cred.serviceUrl || null,
       username: cred.username || null,
@@ -1701,11 +2464,14 @@ export const crmService = {
       notes: cred.notes || null,
       access_roles: cred.accessRoles || ['Super Admin', 'Admin', 'Developer'],
       environment: cred.environment || 'Production',
+      rotation_reminder_days: cred.rotationReminderDays ?? 90,
+      last_rotated_at: cred.lastRotatedAt || new Date().toISOString(),
       status: cred.status || 'Active'
     };
+    if (cred.id) payload.id = cred.id;
     const res = await apiClient.post<any>('/crm/credentials_vault', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create credential');
-    const mapped = mapCredentialFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    const mapped = mapCredentialFromDb(res.data || { ...payload, id: res.id || cred.id, created_at: new Date().toISOString() });
     return {
       ...mapped,
       clientName: cred.clientName || mapped.clientName,
@@ -1725,6 +2491,8 @@ export const crmService = {
     if (updates.notes !== undefined) payload.notes = updates.notes || null;
     if (updates.accessRoles !== undefined) payload.access_roles = updates.accessRoles;
     if (updates.environment !== undefined) payload.environment = updates.environment;
+    if (updates.rotationReminderDays !== undefined) payload.rotation_reminder_days = updates.rotationReminderDays;
+    if (updates.lastRotatedAt !== undefined) payload.last_rotated_at = updates.lastRotatedAt;
     if (updates.status !== undefined) payload.status = updates.status;
 
     const res = await apiClient.put(`/crm/credentials_vault/${id}`, payload);
@@ -1736,8 +2504,8 @@ export const crmService = {
   },
 
   // --- Calendar Events CRUD ---
-  async createCalendarEvent(event: Omit<CalendarEvent, 'id' | 'createdAt'>): Promise<CalendarEvent> {
-    const payload = {
+  async createCalendarEvent(event: Omit<CalendarEvent, 'id' | 'createdAt'> & { id?: string }): Promise<CalendarEvent> {
+    const payload: any = {
       title: event.title,
       event_type: event.eventType,
       start_time: event.startTime,
@@ -1749,9 +2517,10 @@ export const crmService = {
       related_lead_id: event.relatedLeadId || null,
       notes: event.notes || null
     };
+    if (event.id) payload.id = event.id;
     const res = await apiClient.post<any>('/crm/calendar_events', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create calendar event');
-    return mapCalendarEventFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapCalendarEventFromDb(res.data || { ...payload, id: res.id || event.id, created_at: new Date().toISOString() });
   },
 
   async deleteCalendarEvent(id: string): Promise<void> {
@@ -1759,8 +2528,8 @@ export const crmService = {
   },
 
   // --- Team Profile CRUD ---
-  async createProfile(profile: Omit<UserProfile, 'id'>): Promise<UserProfile> {
-    const payload = {
+  async createProfile(profile: Omit<UserProfile, 'id'> & { id?: string }): Promise<UserProfile> {
+    const payload: any = {
       email: profile.email.trim().toLowerCase(),
       full_name: profile.fullName,
       role: profile.role,
@@ -1771,9 +2540,10 @@ export const crmService = {
       permissions: profile.permissions || {},
       avatar_url: profile.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(profile.fullName)}`
     };
+    if (profile.id) payload.id = profile.id;
     const res = await apiClient.post<any>('/crm/profiles', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create profile');
-    return mapProfileFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapProfileFromDb(res.data || { ...payload, id: res.id || profile.id, created_at: new Date().toISOString() });
   },
 
   async updateProfile(id: string, updates: Partial<UserProfile>): Promise<void> {
@@ -1830,26 +2600,28 @@ export const crmService = {
   async markAllNotificationsRead(): Promise<void> {
     const res = await apiClient.put('/crm/notifications/all/read', {});
     if (!res.success) {
-      console.warn('Mark all notifications error:', res.error);
+      throw new Error(res.error || 'Failed to mark all notifications read');
     }
   },
 
-  async createNotification(notif: { title: string; message: string; type?: string; userId?: string }): Promise<NotificationItem> {
-    const payload = {
+  async createNotification(notif: { id?: string; title: string; message: string; type?: string; userId?: string; link?: string }): Promise<NotificationItem> {
+    const payload: any = {
       title: notif.title,
       message: notif.message,
       notification_type: notif.type || 'info',
       user_id: notif.userId || null,
+      link: notif.link || null,
       is_read: false
     };
+    if (notif.id) payload.id = notif.id;
     const res = await apiClient.post<any>('/crm/notifications', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create notification');
-    return mapNotificationFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapNotificationFromDb(res.data || { ...payload, id: res.id || notif.id, created_at: new Date().toISOString() });
   },
 
   // --- Audit Logs ---
-  async createAuditLog(log: Omit<AuditLog, 'id' | 'createdAt'>): Promise<AuditLog> {
-    const payload = {
+  async createAuditLog(log: Omit<AuditLog, 'id' | 'createdAt'> & { id?: string }): Promise<AuditLog> {
+    const payload: any = {
       user_name: log.userName,
       user_role: log.userRole,
       action_type: log.actionType,
@@ -1859,9 +2631,10 @@ export const crmService = {
       before_state: log.beforeState || null,
       after_state: log.afterState || null
     };
+    if (log.id) payload.id = log.id;
     const res = await apiClient.post<any>('/crm/audit_logs', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create audit log');
-    return mapAuditLogFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapAuditLogFromDb(res.data || { ...payload, id: res.id || log.id, created_at: new Date().toISOString() });
   },
 
   // --- Project Issues / Client Tickets ---
@@ -1875,8 +2648,8 @@ export const crmService = {
     return [];
   },
 
-  async createIssue(issue: Omit<ProjectIssue, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectIssue> {
-    const payload = {
+  async createIssue(issue: Omit<ProjectIssue, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<ProjectIssue> {
+    const payload: any = {
       project_id: issue.projectId,
       project_name: issue.projectName || null,
       client_id: issue.clientId || null,
@@ -1896,9 +2669,10 @@ export const crmService = {
       assigned_to: issue.assignedTo || null,
       resolved_at: issue.resolvedAt || null
     };
+    if (issue.id) payload.id = issue.id;
     const res = await apiClient.post<any>('/crm/project_issues', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create issue');
-    return mapIssueFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapIssueFromDb(res.data || { ...payload, id: res.id || issue.id, created_at: new Date().toISOString() });
   },
 
   async updateIssue(id: string, updates: Partial<ProjectIssue>): Promise<void> {
@@ -1924,19 +2698,15 @@ export const crmService = {
 
   // --- Partners CRUD ---
   async fetchPartners(): Promise<Partner[]> {
-    try {
-      const res = await apiClient.get<any>('/crm/partners');
-      if (res && res.success && Array.isArray(res.data)) {
-        return res.data.map(mapPartnerFromDb);
-      }
-    } catch (err) {
-      console.warn('fetchPartners error:', err);
+    const res = await apiClient.get<any>('/crm/partners');
+    if (!res || !res.success || !Array.isArray(res.data)) {
+      throw new Error(res?.error || 'Failed to fetch partners from MySQL');
     }
-    return [];
+    return res.data.map(mapPartnerFromDb);
   },
 
-  async createPartner(partner: Omit<Partner, 'id' | 'createdAt' | 'updatedAt'>): Promise<Partner> {
-    const payload = {
+  async createPartner(partner: Omit<Partner, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<Partner> {
+    const payload: any = {
       user_id: partner.userId || null,
       name: partner.name,
       email: partner.email,
@@ -1959,11 +2729,15 @@ export const crmService = {
       custom_commission_rate: partner.customCommissionRate || null,
       custom_rate_reason: partner.customRateReason || null,
       custom_rate_set_at: partner.customRateSetAt || null,
-      custom_rate_set_by: partner.customRateSetBy || null
+      custom_rate_set_by: partner.customRateSetBy || null,
+      primary_product_focus: partner.primaryProductFocus || null,
+      secondary_product_focus: partner.secondaryProductFocus || null,
+      sprint_goal: partner.sprintGoal || null
     };
+    if (partner.id) payload.id = partner.id;
     const res = await apiClient.post<any>('/crm/partners', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create partner');
-    return mapPartnerFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapPartnerFromDb(res.data || { ...payload, id: res.id || partner.id, created_at: new Date().toISOString() });
   },
 
   async updatePartner(id: string, updates: Partial<Partner>): Promise<void> {
@@ -1989,9 +2763,13 @@ export const crmService = {
     if (updates.customRateReason !== undefined) payload.custom_rate_reason = updates.customRateReason;
     if (updates.customRateSetAt !== undefined) payload.custom_rate_set_at = updates.customRateSetAt;
     if (updates.customRateSetBy !== undefined) payload.custom_rate_set_by = updates.customRateSetBy;
+    if (updates.primaryProductFocus !== undefined) payload.primary_product_focus = updates.primaryProductFocus;
+    if (updates.secondaryProductFocus !== undefined) payload.secondary_product_focus = updates.secondaryProductFocus;
+    if (updates.sprintGoal !== undefined) payload.sprint_goal = updates.sprintGoal;
     if ((updates as any).passwordHash !== undefined) payload.password_hash = (updates as any).passwordHash;
 
-    const res = await apiClient.put(`/crm/partners/${id}`, payload);
+    const endpoint = (isPartnerContext()) ? '/partner/profile' : `/crm/partners/${id}`;
+    const res = await apiClient.put(endpoint, payload);
     if (!res.success) throw new Error(res.error || 'Failed to update partner');
   },
 
@@ -2001,16 +2779,14 @@ export const crmService = {
 
   // --- Partner Referrals CRUD ---
   async fetchPartnerReferrals(partnerId?: string): Promise<PartnerReferral[]> {
-    try {
-      const res = await apiClient.get<any>('/crm/partner_referrals');
-      if (res && res.success && Array.isArray(res.data)) {
-        const filtered = partnerId ? res.data.filter((r: any) => r.partner_id === partnerId) : res.data;
-        return filtered.map((r: any) => mapPartnerReferralFromDb(r));
-      }
-    } catch (err) {
-      console.warn('fetchPartnerReferrals error:', err);
+    const endpoint = (isPartnerContext()) ? '/partner/dashboard' : '/crm/partner_referrals';
+    const res = await apiClient.get<any>(endpoint);
+    if (!res || !res.success) {
+      throw new Error(res?.error || 'Failed to fetch partner referrals from MySQL');
     }
-    return [];
+    const list = Array.isArray(res.data) ? res.data : (res.data?.referrals || []);
+    const filtered = partnerId ? list.filter((r: any) => r.partner_id === partnerId) : list;
+    return filtered.map((r: any) => mapPartnerReferralFromDb(r));
   },
 
   async createPartnerReferral(referral: Omit<PartnerReferral, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<PartnerReferral> {
@@ -2042,16 +2818,19 @@ export const crmService = {
       next_action: referral.nextAction || null,
       next_follow_up_date: referral.nextFollowUpDate || null,
       follow_up_cadence_day: referral.followUpCadenceDay || 1,
-      qualification: referral.qualification ? JSON.stringify(referral.qualification) : null,
+      qualification: referral.qualification || null,
+      utr_submissions: referral.utrSubmissions || null,
       notes: referral.notes || null
     };
     if (referral.id) insertPayload.id = referral.id;
-    const res = await apiClient.post<any>('/crm/partner_referrals', insertPayload);
+    const isPartnerMode = isPartnerContext();
+    const res = await apiClient.post<any>(isPartnerMode ? '/partner/referrals' : '/crm/partner_referrals', insertPayload);
     if (!res.success) throw new Error(res.error || 'Failed to create partner referral');
-    return mapPartnerReferralFromDb(res.data || { ...insertPayload, id: res.id, created_at: new Date().toISOString() });
+    const savedRow = (res as any).referral || res.data || { ...insertPayload, id: res.id, created_at: new Date().toISOString() };
+    return mapPartnerReferralFromDb(savedRow);
   },
 
-  async updatePartnerReferral(id: string, updates: Partial<PartnerReferral>): Promise<void> {
+  async updatePartnerReferral(id: string, updates: Partial<PartnerReferral> & { utrSubmission?: any }): Promise<void> {
     const payload: any = { updated_at: new Date().toISOString() };
     if (updates.leadId !== undefined) payload.lead_id = updates.leadId;
     if (updates.clientId !== undefined) payload.client_id = updates.clientId;
@@ -2079,44 +2858,66 @@ export const crmService = {
     if (updates.nextAction !== undefined) payload.next_action = updates.nextAction;
     if (updates.nextFollowUpDate !== undefined) payload.next_follow_up_date = updates.nextFollowUpDate;
     if (updates.followUpCadenceDay !== undefined) payload.follow_up_cadence_day = updates.followUpCadenceDay;
-    if (updates.qualification !== undefined) payload.qualification = updates.qualification ? JSON.stringify(updates.qualification) : null;
+    if (updates.qualification !== undefined) payload.qualification = updates.qualification;
+    if (updates.demoRequestId !== undefined) payload.demo_request_id = updates.demoRequestId;
+    if (updates.demoScheduledAt !== undefined) payload.demo_scheduled_at = updates.demoScheduledAt;
+    if (updates.utrSubmissions !== undefined) payload.utr_submissions = updates.utrSubmissions;
+    if (updates.utrSubmission !== undefined) payload.utrSubmission = updates.utrSubmission;
     if (updates.notes !== undefined) payload.notes = updates.notes;
 
-    const res = await apiClient.put(`/crm/partner_referrals/${id}`, payload);
+    const endpoint = (isPartnerContext())
+      ? `/partner/referrals/${id}`
+      : `/crm/partner_referrals/${id}`;
+    const res = await apiClient.put(endpoint, payload);
     if (!res.success) throw new Error(res.error || 'Failed to update partner referral');
   },
 
   async deletePartnerReferral(id: string): Promise<void> {
+    if (isPartnerContext()) {
+      await apiClient.delete(`/partner/referrals/${id}`);
+      return;
+    }
     await this.softDelete('partner_referrals', id);
   },
 
   // --- Partner Payouts CRUD ---
   async fetchPartnerPayouts(partnerId?: string): Promise<PartnerPayout[]> {
-    try {
-      const res = await apiClient.get<any>('/crm/partner_payouts');
-      if (res && res.success && Array.isArray(res.data)) {
-        const filtered = partnerId ? res.data.filter((r: any) => r.partner_id === partnerId) : res.data;
-        return filtered.map((p: any) => mapPartnerPayoutFromDb(p));
-      }
-    } catch (err) {
-      console.warn('fetchPartnerPayouts error:', err);
+    const isPartnerMode = isPartnerContext();
+    const res = await apiClient.get<any>(isPartnerMode ? '/partner/dashboard' : '/crm/partner_payouts');
+    if (!res || !res.success) {
+      throw new Error(res?.error || 'Failed to fetch partner payouts from MySQL');
     }
-    return [];
+    const list = Array.isArray(res.data) ? res.data : (res.data?.payouts || []);
+    const filtered = partnerId ? list.filter((r: any) => (r.partner_id || r.partnerId) === partnerId) : list;
+    return filtered.map((p: any) => mapPartnerPayoutFromDb(p));
   },
 
-  async createPartnerPayout(payout: Omit<PartnerPayout, 'id' | 'createdAt'>): Promise<PartnerPayout> {
-    const payload = {
+  async createPartnerPayout(payout: Omit<PartnerPayout, 'id' | 'createdAt'> & { id?: string }): Promise<PartnerPayout> {
+    const gross = Number(payout.amount) || 0;
+    const tdsRate = payout.tdsRate ?? 0.05;
+    const tdsAmount = payout.tdsAmount ?? Math.round(gross * tdsRate);
+    const netDisbursed = payout.netDisbursed ?? Math.max(0, gross - tdsAmount);
+
+    const payload: any = {
       partner_id: payout.partnerId,
-      amount: payout.amount,
+      amount: gross,
       payout_date: payout.payoutDate,
       payment_method: payout.paymentMethod || 'UPI',
       transaction_ref: payout.transactionRef || null,
-      status: payout.status || 'Completed',
+      status: payout.status || 'Pending',
+      tds_rate: tdsRate,
+      tds_amount: tdsAmount,
+      net_disbursed: netDisbursed,
+      voucher_number: payout.voucherNumber || `VCH-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`,
+      utr_number: payout.utrNumber || payout.transactionRef || null,
+      pan_tax_id: payout.panTaxId || null,
       notes: payout.notes || null
     };
-    const res = await apiClient.post<any>('/crm/partner_payouts', payload);
+    if (payout.id) payload.id = payout.id;
+    const isPartnerMode = isPartnerContext();
+    const res = await apiClient.post<any>(isPartnerMode ? '/partner/payouts' : '/crm/partner_payouts', payload);
     if (!res.success) throw new Error(res.error || 'Failed to create partner payout');
-    return mapPartnerPayoutFromDb(res.data || { ...payload, id: res.id, created_at: new Date().toISOString() });
+    return mapPartnerPayoutFromDb(res.data || { ...payload, id: res.id || payout.id, created_at: new Date().toISOString() });
   },
 
   async updatePartnerPayout(id: string, updates: Partial<PartnerPayout>): Promise<void> {
@@ -2124,7 +2925,12 @@ export const crmService = {
     if (updates.status !== undefined) payload.status = updates.status;
     if (updates.amount !== undefined) payload.amount = updates.amount;
     if (updates.paymentMethod !== undefined) payload.payment_method = updates.paymentMethod;
-    if (updates.transactionRef !== undefined) payload.transaction_ref = updates.transactionRef;
+    if (updates.transactionRef !== undefined) {
+      payload.transaction_ref = updates.transactionRef;
+      payload.utr_number = updates.utrNumber || updates.transactionRef;
+    }
+    if (updates.utrNumber !== undefined) payload.utr_number = updates.utrNumber;
+    if (updates.voucherNumber !== undefined) payload.voucher_number = updates.voucherNumber;
     if (updates.notes !== undefined) payload.notes = updates.notes;
     if (updates.payoutDate !== undefined) payload.payout_date = updates.payoutDate;
 
@@ -2132,20 +2938,125 @@ export const crmService = {
     if (!res.success) throw new Error(res.error || 'Failed to update partner payout');
   },
 
-  async findPartnerByCode(code: string): Promise<Partner | null> {
-    try {
-      if (!code || !code.trim()) return null;
-      const cleanCode = code.trim().toUpperCase();
-      const res = await apiClient.get<any>('/crm/partners');
-      if (res && res.success && Array.isArray(res.data)) {
-        const row = res.data.find((p: any) => (p.referral_code || '').toUpperCase() === cleanCode);
-        if (row) return mapPartnerFromDb(row);
-      }
-      return null;
-    } catch (err) {
-      console.warn('findPartnerByCode error:', err);
-      return null;
-    }
+  // --- Demo Booking Requests & Gametape Reviews ---
+  async createDemoBookingRequest(reqData: Omit<DemoBookingRequest, 'createdAt'>): Promise<DemoBookingRequest> {
+    const payload = {
+      id: reqData.id,
+      partner_id: reqData.partnerId,
+      partner_name: reqData.partnerName,
+      referral_id: reqData.referralId || null,
+      client_name: reqData.clientName,
+      company: reqData.company,
+      phone: reqData.phone || null,
+      city: reqData.city || null,
+      product: reqData.product,
+      current_process: reqData.currentProcess || null,
+      identified_problem: reqData.identifiedProblem || null,
+      attendees: reqData.attendees || null,
+      slot_preference_1: reqData.slotPreference1 || null,
+      slot_preference_2: reqData.slotPreference2 || null,
+      status: reqData.status || 'Requested'
+    };
+    const isPartnerMode = isPartnerContext();
+    const res = await apiClient.post<any>(isPartnerMode ? '/partner/demo-requests' : '/crm/demo-booking-requests', payload);
+    if (!res.success) throw new Error(res.error || 'Failed to create demo booking request');
+    return mapDemoBookingRequestFromDb(res.data || { ...payload, id: res.id || reqData.id, created_at: new Date().toISOString() });
+  },
+
+  async updateDemoBookingRequest(id: string, updates: Partial<DemoBookingRequest>): Promise<void> {
+    const payload: Record<string, any> = {};
+    if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.confirmedSlot !== undefined) payload.confirmed_slot = updates.confirmedSlot;
+    if (updates.meetingLink !== undefined) payload.meeting_link = updates.meetingLink;
+    if (updates.assignedTechLead !== undefined) payload.assigned_tech_lead = updates.assignedTechLead;
+    if (updates.demoNotes !== undefined) payload.demo_notes = updates.demoNotes;
+    if (updates.nextStep !== undefined) payload.next_step = updates.nextStep;
+    const res = await apiClient.put(`/crm/demo-booking-requests/${id}`, payload);
+    if (!res.success) throw new Error(res.error || 'Failed to update demo booking request');
+  },
+
+  async createGametapeReview(review: Omit<PartnerGametapeReview, 'createdAt'>): Promise<PartnerGametapeReview> {
+    const payload = {
+      id: review.id,
+      partner_id: review.partnerId,
+      partner_name: review.partnerName,
+      prospect_business: review.prospectBusiness,
+      call_date: review.callDate,
+      reviewer_name: review.reviewerName,
+      scores: review.scores,
+      overall_notes: review.overallNotes,
+      one_improvement_focus: review.oneImprovementFocus
+    };
+    const res = await apiClient.post<any>('/crm/partner-gametape-reviews', payload);
+    if (!res.success) throw new Error(res.error || 'Failed to save Gametape review');
+    return mapGametapeReviewFromDb(res.data || { ...payload, id: res.id || review.id, created_at: new Date().toISOString() });
+  },
+
+  async updatePartnerEodReport(id: string, updates: Partial<PartnerEodReport>): Promise<void> {
+    const payload: Record<string, any> = {};
+    if (updates.date !== undefined) payload.date = updates.date;
+    if (updates.city !== undefined) payload.city = updates.city || null;
+    if (updates.primaryCategory !== undefined) payload.primary_category = updates.primaryCategory;
+    if (updates.secondaryCategory !== undefined) payload.secondary_category = updates.secondaryCategory || null;
+    if (updates.metrics !== undefined) payload.metrics = updates.metrics;
+    if (updates.observations !== undefined) payload.observations = updates.observations;
+    if (updates.submittedAt !== undefined) payload.submitted_at = updates.submittedAt;
+    if (updates.reviewedByAdmin !== undefined) payload.reviewed_by_admin = updates.reviewedByAdmin ? 1 : 0;
+    if (updates.adminFeedback !== undefined) payload.admin_feedback = updates.adminFeedback;
+    if (updates.reviewedAt !== undefined) payload.reviewed_at = updates.reviewedAt;
+    if (updates.reviewedBy !== undefined) payload.reviewed_by = updates.reviewedBy;
+
+    const isPartnerMode = isPartnerContext();
+    const endpoint = isPartnerMode ? `/partner/eod-reports/${id}` : `/crm/partner-eod-reports/${id}`;
+    const res = await apiClient.put(endpoint, payload);
+    if (!res.success) throw new Error(res.error || 'Failed to update EOD report');
+  },
+
+  // --- Public Website Consultation Submission ---
+  async submitPublicConsultation(payload: any): Promise<any> {
+    return await apiClient.post('/public/consultation', payload);
+  },
+
+  // --- Client Portal Scoped Issue Endpoints ---
+  async createPortalIssue(token: string, issue: Omit<ProjectIssue, 'id' | 'createdAt' | 'updatedAt'>): Promise<ProjectIssue> {
+    const res = await apiClient.post<any>(`/portal/${encodeURIComponent(token.trim())}/issues`, {
+      ticketNumber: issue.ticketNumber,
+      title: issue.title,
+      description: issue.description,
+      issueType: issue.issueType,
+      priority: issue.priority,
+      reporterName: issue.reporterName,
+      reporterEmail: issue.reporterEmail,
+      reporterPhone: issue.reporterPhone || null,
+      attachments: issue.attachments || []
+    });
+    if (!res.success) throw new Error(res.error || 'Failed to submit portal issue');
+    return mapIssueFromDb(res.data || {
+      id: res.id,
+      project_id: issue.projectId,
+      project_name: issue.projectName,
+      client_id: issue.clientId,
+      client_name: issue.clientName,
+      ticket_number: issue.ticketNumber,
+      title: issue.title,
+      description: issue.description,
+      issue_type: issue.issueType,
+      priority: issue.priority,
+      status: 'REPORTED',
+      reporter_name: issue.reporterName,
+      reporter_email: issue.reporterEmail,
+      attachments: issue.attachments || [],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    });
+  },
+
+  async updatePortalIssueStatus(token: string, issueId: string, status: 'CLOSED' | 'REPORTED', resolutionNotes?: string): Promise<void> {
+    const res = await apiClient.put(`/portal/${encodeURIComponent(token.trim())}/issues/${encodeURIComponent(issueId)}`, {
+      status,
+      resolutionNotes
+    });
+    if (!res.success) throw new Error(res.error || 'Failed to update portal ticket');
   },
 
   // --- Client Portal Data & Interactivity ---
@@ -2156,6 +3067,7 @@ export const crmService = {
     invoices: Invoice[];
     issues: ProjectIssue[];
     documents: DocumentItem[];
+    agreements: Agreement[];
   } | null> {
     try {
       if (!token || !token.trim()) return null;
@@ -2164,13 +3076,21 @@ export const crmService = {
       const d = res.data;
       const mappedClient = mapClientFromDb(d.client);
       const mappedProject = mapProjectFromDb(d.project);
+      const rawSigners = (d.agreementSigners || []).map(mapAgreementSignerFromDb);
+      const signersMap = new Map<string, AgreementSigner[]>();
+      for (const s of rawSigners) {
+        const list = signersMap.get(s.agreementId) || [];
+        list.push(s);
+        signersMap.set(s.agreementId, list);
+      }
       return {
         project: mappedProject,
         client: mappedClient,
         milestones: (d.milestones || []).map((m: any) => mapMilestoneFromDb(m)),
         invoices: (d.invoices || []).map((i: any) => mapInvoiceFromDb(i)),
         issues: (d.issues || []).map((iss: any) => mapIssueFromDb(iss)),
-        documents: (d.documents || []).map((doc: any) => mapDocumentFromDb(doc, [mappedClient], [mappedProject], []))
+        documents: (d.documents || []).map((doc: any) => mapDocumentFromDb(doc, [mappedClient], [mappedProject], [])),
+        agreements: (d.agreements || []).map((agr: any) => mapAgreementFromDb(agr, [mappedClient], [mappedProject], [], signersMap))
       };
     } catch (err) {
       console.error('fetchClientPortalData error:', err);
@@ -2179,108 +3099,238 @@ export const crmService = {
   },
 
   async updateMilestoneInvoiced(id: string, isInvoiced: boolean, invoiceId?: string): Promise<void> {
-    try {
-      await apiClient.put(`/crm/project_milestones/${id}`, {
-        is_invoiced: isInvoiced,
-        invoice_id: invoiceId || null
-      });
-    } catch (err) {
-      console.warn('updateMilestoneInvoiced error:', err);
+    const res = await apiClient.put(`/crm/project_milestones/${id}`, {
+      is_invoiced: isInvoiced,
+      invoice_id: invoiceId || null
+    });
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to update milestone invoice link in MySQL');
     }
   },
 
-  async syncPaymentBalances(payment: Payment): Promise<void> {
+  async convertLeadAtomic(leadId: string, payload: Record<string, any>): Promise<{
+    alreadyConverted: boolean;
+    lead: Lead;
+    client: Client;
+    project: Project | null;
+    milestones: ProjectMilestone[];
+    tasks: Task[];
+    partnerReferrals: PartnerReferral[];
+    agreement: Agreement | null;
+    invoice: Invoice | null;
+  }> {
+    const res = await apiClient.post<any>(`/crm/leads/${leadId}/convert`, payload);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to atomically convert lead in MySQL');
+    }
+    const d = res.data;
+    const mappedClient = mapClientFromDb(d.client);
+    const mappedMilestones = (d.milestones || []).map(mapMilestoneFromDb);
+    const mappedProject = d.project ? mapProjectFromDb(d.project, mappedMilestones) : null;
+    const mappedLead = mapLeadFromDb(d.lead, []);
+    const mappedTasks = (d.tasks || []).map((t: any) =>
+      mapTaskFromDb(t, [mappedClient], mappedProject ? [mappedProject] : [], [mappedLead])
+    );
+    const mappedRefs = (d.partnerReferrals || []).map((r: any) => mapPartnerReferralFromDb(r, []));
+    const mappedAgreement = d.agreement
+      ? mapAgreementFromDb(d.agreement, [mappedClient], mappedProject ? [mappedProject] : [], [mappedLead])
+      : null;
+    const mappedInvoice = d.invoice
+      ? mapInvoiceFromDb(d.invoice, mappedProject ? [mappedProject] : [])
+      : null;
+    return {
+      alreadyConverted: Boolean(d.alreadyConverted),
+      lead: mappedLead,
+      client: mappedClient,
+      project: mappedProject,
+      milestones: mappedMilestones,
+      tasks: mappedTasks,
+      partnerReferrals: mappedRefs,
+      agreement: mappedAgreement,
+      invoice: mappedInvoice
+    };
+  },
+
+  async invoiceMilestoneAtomic(
+    milestoneId: string,
+    payload: { isGst?: boolean; invoiceId?: string; invoiceNumber?: string; issueDate?: string; dueDate?: string; notes?: string }
+  ): Promise<{ alreadyInvoiced: boolean; invoice: Invoice; milestone: ProjectMilestone }> {
+    const res = await apiClient.post<any>(`/crm/milestones/${milestoneId}/invoice`, payload);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to generate milestone invoice in MySQL');
+    }
+    return {
+      alreadyInvoiced: Boolean(res.data.alreadyInvoiced),
+      invoice: mapInvoiceFromDb(res.data.invoice),
+      milestone: mapMilestoneFromDb(res.data.milestone)
+    };
+  },
+
+  async markInvoicePaidAtomic(
+    invoiceId: string,
+    payload: { paymentId?: string; paymentDate?: string; paymentMethod?: string; transactionId?: string; notes?: string; updates?: Partial<Invoice> }
+  ): Promise<{ alreadyPaid: boolean; invoice: Invoice; payment: Payment | null }> {
+    const res = await apiClient.post<any>(`/crm/invoices/${invoiceId}/mark-paid`, payload);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to mark invoice as paid in MySQL');
+    }
+    const mappedInv = mapInvoiceFromDb(res.data.invoice);
+    const mappedPay = res.data.payment ? mapPaymentFromDb(res.data.payment, [], [], [mappedInv]) : null;
+    return {
+      alreadyPaid: Boolean(res.data.alreadyPaid),
+      invoice: mappedInv,
+      payment: mappedPay
+    };
+  },
+
+  async verifyPartnerUtrClaim(
+    referralId: string,
+    payload: { utrId: string; utrNumber: string; amount: number; paymentDate?: string; approve: boolean; paymentId?: string }
+  ): Promise<{ referral: PartnerReferral; payment: Payment | null; alreadyProcessed?: boolean }> {
+    const res = await apiClient.post<any>(`/crm/partner_referrals/${referralId}/verify-utr`, payload);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to verify UTR claim in MySQL');
+    }
+    return {
+      alreadyProcessed: Boolean(res.data.alreadyProcessed),
+      referral: mapPartnerReferralFromDb(res.data.referral, []),
+      payment: res.data.payment ? mapPaymentFromDb(res.data.payment) : null
+    };
+  },
+
+  async trackConsultationIntent(payload: {
+    leadId?: string;
+    channel: 'Calendly' | 'WhatsApp';
+    email?: string;
+    name?: string;
+    company?: string;
+    service?: string;
+  }): Promise<void> {
     try {
-      // Sync invoice
-      if (payment.invoiceId) {
-        const invRes = await apiClient.get<any>('/crm/invoices');
-        const inv = (invRes?.data || []).find((i: any) => i.id === payment.invoiceId);
-        if (inv) {
-          const currentPaid = Number(inv.paid_amount || 0);
-          const newPaid = currentPaid + Number(payment.amount);
-          const total = Number(inv.total || 0);
-          let newStatus = inv.status;
-          if (newPaid >= total && total > 0) newStatus = 'PAID';
-          else if (newPaid > 0) newStatus = 'PARTIALLY_PAID';
-          await apiClient.put(`/crm/invoices/${payment.invoiceId}`, { paid_amount: newPaid, status: newStatus });
-        }
+      const body = JSON.stringify(payload);
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([body], { type: 'application/json' });
+        if (navigator.sendBeacon('/api/public/consultation/intent', blob)) return;
       }
+      await apiClient.post('/public/consultation/intent', payload);
+    } catch (_) {}
+  },
 
-      // Sync client
-      if (payment.clientId) {
-        const clRes = await apiClient.get<any>('/crm/clients');
-        const cl = (clRes?.data || []).find((c: any) => c.id === payment.clientId);
-        if (cl) {
-          const currentPaid = Number(cl.total_paid || 0);
-          const currentVal = Number(cl.total_value || 0);
-          const newPaid = currentPaid + Number(payment.amount);
-          const newOutstanding = Math.max(0, currentVal - newPaid);
-          await apiClient.put(`/crm/clients/${payment.clientId}`, { total_paid: newPaid, outstanding_amount: newOutstanding });
-        }
-      }
-
-      // Sync project
-      if (payment.projectId) {
-        const prjRes = await apiClient.get<any>('/crm/projects');
-        const prj = (prjRes?.data || []).find((p: any) => p.id === payment.projectId);
-        if (prj) {
-          const currentPaid = Number(prj.received_amount || prj.paid_amount || 0);
-          const newPaid = currentPaid + Number(payment.amount);
-          await apiClient.put(`/crm/projects/${payment.projectId}`, { received_amount: newPaid, paid_amount: newPaid });
-        }
-      }
-    } catch (err) {
-      console.warn('syncPaymentBalances error:', err);
+  async getCompanySettings(): Promise<any | null> {
+    try {
+      const res = await apiClient.get<any>('/crm/company-settings');
+      return (res as any)?.settings ?? res?.data?.settings ?? null;
+    } catch {
+      return null;
     }
   },
 
-  async revertPaymentBalances(payment: Payment): Promise<void> {
-    try {
-      // Revert invoice
-      if (payment.invoiceId) {
-        const invRes = await apiClient.get<any>('/crm/invoices');
-        const inv = (invRes?.data || []).find((i: any) => i.id === payment.invoiceId);
-        if (inv) {
-          const currentPaid = Number(inv.paid_amount || 0);
-          const newPaid = Math.max(0, currentPaid - Number(payment.amount));
-          const total = Number(inv.total || 0);
-          let newStatus = 'SENT';
-          if (newPaid >= total && total > 0) newStatus = 'PAID';
-          else if (newPaid > 0) newStatus = 'PARTIALLY_PAID';
-          await apiClient.put(`/crm/invoices/${payment.invoiceId}`, { paid_amount: newPaid, status: newStatus });
-        }
-      }
+  async saveCompanySettings(settings: Record<string, any>): Promise<boolean> {
+    const res = await apiClient.put<any>('/crm/company-settings', { settings });
+    return Boolean(res?.success);
+  },
 
-      // Revert client
-      if (payment.clientId) {
-        const clRes = await apiClient.get<any>('/crm/clients');
-        const cl = (clRes?.data || []).find((c: any) => c.id === payment.clientId);
-        if (cl) {
-          const currentPaid = Number(cl.total_paid || 0);
-          const currentVal = Number(cl.total_value || 0);
-          const newPaid = Math.max(0, currentPaid - Number(payment.amount));
-          const newOutstanding = Math.max(0, currentVal - newPaid);
-          await apiClient.put(`/crm/clients/${payment.clientId}`, { total_paid: newPaid, outstanding_amount: newOutstanding });
-        }
-      }
-
-      // Revert project
-      if (payment.projectId) {
-        const prjRes = await apiClient.get<any>('/crm/projects');
-        const prj = (prjRes?.data || []).find((p: any) => p.id === payment.projectId);
-        if (prj) {
-          const currentPaid = Number(prj.received_amount || prj.paid_amount || 0);
-          const newPaid = Math.max(0, currentPaid - Number(payment.amount));
-          await apiClient.put(`/crm/projects/${payment.projectId}`, { received_amount: newPaid, paid_amount: newPaid });
-        }
-      }
-    } catch (err) {
-      console.warn('revertPaymentBalances error:', err);
-    }
+  async batchMutate(
+    moduleName: string,
+    payload: { ids: string[]; action: 'update' | 'delete'; patch?: Record<string, any> }
+  ): Promise<{ success: boolean; count: number; affectedIds: string[]; error?: string }> {
+    const res = await apiClient.post<any>(`/crm/${moduleName}/batch`, payload);
+    return {
+      success: Boolean(res?.success),
+      count: Number((res as any)?.count || 0),
+      affectedIds: Array.isArray((res as any)?.affectedIds) ? (res as any).affectedIds : [],
+      error: (res as any)?.error
+    };
   },
 
   subscribeToChanges(onUpdate: (table: string, payload: any) => void) {
-    // MySQL REST connection uses optimistic updates & manual/polling refresh
-    return () => {};
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return () => {};
+    }
+
+    let sseHealthy = false;
+    let sseSource: EventSource | null = null;
+    let debounceTimer: number | null = null;
+    const FALLBACK_POLL_MS = 45000;
+    const CONNECTED_HEARTBEAT_MS = 120000;
+
+    const triggerPoll = (eventType: string, meta?: any) => {
+      if (!isWorkspacePollEligible() || inFlightFetchPromise) return;
+      lastSyncPollAt = Date.now();
+      onUpdate(meta?.tableName || 'mysql_sync', { eventType, ...meta });
+    };
+
+    const scheduleDeltaSync = (meta?: any) => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        triggerPoll('SSE_MUTATION', meta);
+      }, 900);
+    };
+
+    const isStaffRouteWithSession = () => {
+      const path = window.location.pathname || '';
+      const hasStaff = Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token'));
+      return hasStaff && (path.startsWith('/admin') || window.location.hash === '#crm' || window.location.hash === '#admin');
+    };
+
+    const connectSse = () => {
+      if (typeof EventSource === 'undefined' || !isStaffRouteWithSession() || sseSource) return;
+      try {
+        sseSource = new EventSource('/api/crm/stream', { withCredentials: true });
+        sseSource.addEventListener('connected', () => {
+          sseHealthy = true;
+        });
+        sseSource.addEventListener('mutation', (ev: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(ev.data || '{}');
+            scheduleDeltaSync(parsed);
+          } catch {
+            scheduleDeltaSync({});
+          }
+        });
+        sseSource.onerror = () => {
+          sseHealthy = false;
+          if (sseSource) {
+            sseSource.close();
+            sseSource = null;
+          }
+        };
+      } catch {
+        sseHealthy = false;
+      }
+    };
+
+    connectSse();
+
+    const intervalId = window.setInterval(() => {
+      if (!sseSource && isStaffRouteWithSession()) {
+        connectSse();
+      }
+      const minElapsed = sseHealthy ? CONNECTED_HEARTBEAT_MS : FALLBACK_POLL_MS;
+      if (Date.now() - lastSyncPollAt >= minElapsed) {
+        triggerPoll('POLL');
+      }
+    }, FALLBACK_POLL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (!sseSource && isStaffRouteWithSession()) connectSse();
+        if (Date.now() - lastSyncPollAt >= FALLBACK_POLL_MS) {
+          triggerPoll('VISIBILITY_SYNC');
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (sseSource) {
+        sseSource.close();
+        sseSource = null;
+      }
+    };
   }
 };

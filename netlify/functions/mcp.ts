@@ -1,47 +1,65 @@
-// Polyfill WebSocket for Node serverless runtimes (< Node 22) where @supabase/realtime-js expects a WebSocket constructor
-if (typeof (globalThis as any).WebSocket === 'undefined') {
-  (globalThis as any).WebSocket = class DummyWebSocket {
-    static readonly CONNECTING = 0;
-    static readonly OPEN = 1;
-    static readonly CLOSING = 2;
-    static readonly CLOSED = 3;
-    readonly CONNECTING = 0;
-    readonly OPEN = 1;
-    readonly CLOSING = 2;
-    readonly CLOSED = 3;
-    readyState = 3;
-    constructor() {}
-    close() {}
-    send() {}
-    addEventListener() {}
-    removeEventListener() {}
-    dispatchEvent() { return false; }
-  };
+import crypto from 'crypto';
+import mysql from 'mysql2/promise';
+import { createMySqlQueryClient, withMysqlTransaction } from './mysqlAdapter';
+import {
+  isSettledPayment,
+  reconcileClientTotalValue,
+  reconcilePartnerWallet,
+  reconcilePaymentEntities,
+} from '../../server/financialSync.js';
+
+const toMysqlDateTime = (input?: string | Date | null): string => {
+  const d = input ? new Date(input) : new Date();
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  return safe.toISOString().slice(0, 19).replace('T', ' ');
+};
+
+const dbHost = process.env.DB_HOST || '';
+const dbUser = process.env.DB_USER || '';
+const dbPassword = process.env.DB_PASSWORD || '';
+const dbName = process.env.DB_NAME || 'agx_crm';
+const dbPort = Number(process.env.DB_PORT) || 3306;
+
+let mysqlPool: mysql.Pool | null = null;
+if (dbHost && dbUser) {
+  mysqlPool = mysql.createPool({
+    host: dbHost,
+    user: dbUser,
+    password: dbPassword,
+    database: dbName,
+    port: dbPort,
+    waitForConnections: true,
+    connectionLimit: 3,
+    queueLimit: 0,
+    enableKeepAlive: true,
+    timezone: '+00:00',
+    dateStrings: true,
+  });
 }
 
-import { createClient } from '@supabase/supabase-js';
+function encryptVaultSecretForDb(plaintext: string): string {
+  if (!plaintext) return '';
+  if (plaintext.startsWith('enc:v2:')) return plaintext;
+  const masterSecret = process.env.VAULT_MASTER_KEY || process.env.JWT_SECRET;
+  if (!masterSecret) {
+    throw new Error('VAULT_MASTER_KEY is required on Netlify to encrypt vault secrets.');
+  }
+  const key = crypto.createHash('sha256').update(masterSecret).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v2:${iv.toString('hex')}:${tag.toString('hex')}:${ct.toString('hex')}`;
+}
 
-const supabaseUrl =
-  process.env.SUPABASE_URL ||
-  process.env.VITE_SUPABASE_URL ||
-  'https://lgvqkumqjmeyycqvgycv.supabase.co';
-
-const supabaseKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxndnFrdW1xam1leXljcXZneWN2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODcyMjcyMDgsImV4cCI6MjEwMjgwMzIwOH0.-_fV2jVv-mKm4z4BTVCWhT35ixYo0yOrUlhrOdngtlU';
-
-// Accept configured API token from environment variables
+// Accept configured API token from environment variables (Fail-Closed)
 const configuredToken = process.env.API_AUTH_TOKEN || '';
 const validTokens = new Set([
   configuredToken,
   ...(process.env.NODE_ENV === 'development' && process.env.DEV_API_AUTH_TOKEN ? [process.env.DEV_API_AUTH_TOKEN] : [])
 ].filter(Boolean));
 
-const supabase = createClient(supabaseUrl, supabaseKey, {
-  auth: { persistSession: false, autoRefreshToken: false }
-});
+const supabase = createMySqlQueryClient(mysqlPool);
 
 const corsHeaders = {
   'Content-Type': 'application/json',
@@ -206,9 +224,19 @@ export const handler = async (event: any) => {
     };
   }
 
-  // Resilient Token Verification:
-  // Supports Bearer token, x-api-key, or query param.
-  // Permits seamless access from ChatGPT Custom Actions (Auth: None) when API_AUTH_TOKEN is not strictly enforced.
+  // Fail-Closed Token Verification:
+  // Supports Bearer token, x-api-key, or query param. Never falls open when unset.
+  if (validTokens.size === 0) {
+    return {
+      statusCode: 503,
+      headers: corsHeaders,
+      body: JSON.stringify({
+        success: false,
+        error: 'MCP Endpoint misconfigured: API_AUTH_TOKEN environment variable is required.'
+      })
+    };
+  }
+
   const rawAuth =
     event.headers?.authorization ||
     event.headers?.Authorization ||
@@ -218,20 +246,20 @@ export const handler = async (event: any) => {
     event.queryStringParameters?.token ||
     event.queryStringParameters?.apiKey;
 
-  if (rawAuth) {
-    const token = rawAuth.replace(/^Bearer\s+/i, '').trim();
-    if (validTokens.size > 0 && !validTokens.has(token)) {
-      return {
-        statusCode: 401,
-        headers: corsHeaders,
-        body: JSON.stringify({ success: false, error: 'Invalid authentication token' })
-      };
-    }
-  } else if (validTokens.size > 0 || process.env.API_AUTH_TOKEN) {
+  if (!rawAuth) {
     return {
       statusCode: 401,
       headers: corsHeaders,
       body: JSON.stringify({ success: false, error: 'Authorization header required' })
+    };
+  }
+
+  const token = String(rawAuth).replace(/^Bearer\s+/i, '').trim();
+  if (!token || !validTokens.has(token)) {
+    return {
+      statusCode: 403,
+      headers: corsHeaders,
+      body: JSON.stringify({ success: false, error: 'Invalid authentication token' })
     };
   }
 
@@ -242,7 +270,7 @@ export const handler = async (event: any) => {
     }
   } catch (e) {
     return {
-      statusCode: 200,
+      statusCode: 400,
       headers: corsHeaders,
       body: JSON.stringify({ success: false, error: 'Invalid JSON body' })
     };
@@ -612,21 +640,35 @@ export const handler = async (event: any) => {
 
       // 5. Finance
       case 'get_financial_summary': {
-        const [invRes, clientRes, expRes, leadRes] = await Promise.all([
+        const [invRes, payRes, clientRes, expRes, payoutRes, leadRes] = await Promise.all([
           supabase.from('invoices').select('total, paid_amount, status'),
+          supabase.from('payments').select('amount, status'),
           supabase.from('clients').select('id'),
           supabase.from('expenses').select('amount, status'),
+          supabase.from('partner_payouts').select('amount, status'),
           supabase.from('leads').select('estimated_deal_value, status')
         ]);
 
         const invoices = invRes.data || [];
+        const payments = payRes.data || [];
         const expenses = expRes.data || [];
+        const payouts = payoutRes.data || [];
         const leads = leadRes.data || [];
 
         const totalInvoiced = invoices.reduce((acc, i) => acc + (Number(i.total) || 0), 0);
-        const totalCollected = invoices.reduce((acc, i) => acc + (Number(i.paid_amount) || 0), 0);
+        const settledFromPayments = payments
+          .filter((p: any) => isSettledPayment(p.status))
+          .reduce((acc: number, p: any) => acc + (Number(p.amount) || 0), 0);
+        const totalCollected = payments.length > 0
+          ? settledFromPayments
+          : invoices.reduce((acc, i) => acc + (Number(i.paid_amount) || 0), 0);
         const overdueCount = invoices.filter(i => i.status === 'Overdue').length;
-        const totalExpenses = expenses.filter(e => e.status === 'Approved').reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
+        const directExpenses = expenses
+          .filter((e: any) => e.status === 'Approved')
+          .reduce((acc: number, e: any) => acc + (Number(e.amount) || 0), 0);
+        const partnerPayoutsPaid = payouts
+          .filter((p: any) => p.status === 'Completed' || p.status === 'Paid')
+          .reduce((acc: number, p: any) => acc + (Number(p.amount) || 0), 0);
         const pipelineValue = leads
           .filter(l => ['QUALIFIED', 'PROPOSAL SENT', 'NEGOTIATION'].includes(l.status))
           .reduce((acc, l) => acc + (Number(l.estimated_deal_value) || 0), 0);
@@ -639,8 +681,9 @@ export const handler = async (event: any) => {
             total_collected: totalCollected,
             total_outstanding: Math.max(0, totalInvoiced - totalCollected),
             overdue_invoices_count: overdueCount,
-            total_expenses: totalExpenses,
-            net_margin: totalCollected - totalExpenses,
+            total_expenses: directExpenses,
+            partner_payouts_paid: partnerPayoutsPaid,
+            net_margin: totalCollected - directExpenses - partnerPayoutsPaid,
             active_pipeline_value: pipelineValue,
             active_clients_count: (clientRes.data || []).length
           }
@@ -649,25 +692,92 @@ export const handler = async (event: any) => {
       }
 
       case 'record_payment': {
-        let invId = body.invoice_id;
-        if (!invId && body.invoice_number) {
-          const { data: inv } = await supabase.from('invoices').select('*').eq('invoice_number', body.invoice_number).limit(1).single();
-          if (inv) invId = inv.id;
-        }
-        if (!invId) throw new Error('Invoice not found.');
-
-        const { data: currentInv } = await supabase.from('invoices').select('*').eq('id', invId).single();
-        if (!currentInv) throw new Error('Invoice not found.');
-
         const payAmount = parseNumeric(body.amount ?? body.payment_amount ?? body.paid_amount, 0);
-        const newPaid = (Number(currentInv.paid_amount) || 0) + payAmount;
-        const newStatus = newPaid >= Number(currentInv.total) ? 'Paid' : 'Partially Paid';
+        if (!Number.isFinite(payAmount) || payAmount <= 0) {
+          throw new Error('A valid positive payment amount is required.');
+        }
 
-        await supabase.from('invoices').update({ paid_amount: newPaid, status: newStatus }).eq('id', invId);
+        const txOut = await withMysqlTransaction(mysqlPool, async ({ query: txQuery, execute: txExec }) => {
+          let invoiceRow: any = null;
+          if (body.invoice_id) {
+            const rows = await txQuery('SELECT * FROM invoices WHERE id = ? AND deleted_at IS NULL FOR UPDATE', [body.invoice_id]);
+            invoiceRow = rows?.[0] || null;
+          } else if (body.invoice_number) {
+            const rows = await txQuery('SELECT * FROM invoices WHERE invoice_number = ? AND deleted_at IS NULL FOR UPDATE', [body.invoice_number]);
+            invoiceRow = rows?.[0] || null;
+          }
+          if (!invoiceRow) throw new Error('Invoice not found.');
 
+          const paymentId = crypto.randomUUID();
+          const paymentDate = String(body.payment_date || new Date().toISOString().split('T')[0]).slice(0, 10);
+          const paymentMethod = body.payment_method || 'Bank Transfer';
+          const transactionId = body.transaction_id || `TXN-${Date.now()}`;
+          const notes = body.notes || `Payment recorded for ${invoiceRow.invoice_number} via Cloud AI Assistant`;
+
+          await txExec(
+            `INSERT INTO payments (id, invoice_id, invoice_number, currency, client_id, client_name, project_id, project_name, amount, payment_date, payment_method, transaction_id, status, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?)`,
+            [
+              paymentId,
+              invoiceRow.id,
+              invoiceRow.invoice_number || null,
+              invoiceRow.currency || 'INR',
+              invoiceRow.client_id || null,
+              invoiceRow.client_name || null,
+              invoiceRow.project_id || null,
+              invoiceRow.project_name || null,
+              payAmount,
+              paymentDate,
+              paymentMethod,
+              transactionId,
+              notes,
+              toMysqlDateTime(),
+            ]
+          );
+
+          const reconciled = await reconcilePaymentEntities({
+            payment: {
+              id: paymentId,
+              invoice_id: invoiceRow.id,
+              client_id: invoiceRow.client_id || null,
+              project_id: invoiceRow.project_id || null,
+              amount: payAmount,
+              payment_date: paymentDate,
+              status: 'Paid',
+            },
+            invoiceId: invoiceRow.id,
+            projectId: invoiceRow.project_id || null,
+            clientId: invoiceRow.client_id || null,
+            query: txQuery,
+            execute: txExec,
+          });
+
+          await txExec(
+            'INSERT INTO audit_logs (id, user_name, user_role, action_type, entity_type, entity_id, description) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [
+              crypto.randomUUID(),
+              'Cloud AI Assistant',
+              'Super Admin',
+              'PAYMENT_RECORDED',
+              'Payment',
+              paymentId,
+              `Recorded payment of ₹${payAmount.toLocaleString('en-IN')} for invoice ${invoiceRow.invoice_number} via ${paymentMethod} (${transactionId})`,
+            ]
+          );
+
+          return {
+            paymentId,
+            invoiceNumber: invoiceRow.invoice_number,
+            updatedInvoice: reconciled?.invoice,
+          };
+        });
+
+        const nextStatus = txOut.updatedInvoice?.status || 'Partially Paid';
+        const paidTotal = Number(txOut.updatedInvoice?.paid_amount || payAmount);
         result = {
           success: true,
-          message: `Payment of ₹${payAmount.toLocaleString('en-IN')} recorded. Invoice is now ${newStatus}.`
+          message: `Payment of ₹${payAmount.toLocaleString('en-IN')} recorded into ledger for ${txOut.invoiceNumber}. Paid to date: ₹${paidTotal.toLocaleString('en-IN')} (${nextStatus}).`,
+          data: txOut,
         };
         break;
       }
@@ -771,147 +881,277 @@ export const handler = async (event: any) => {
       }
 
       case 'convert_lead_to_client': {
-        let leadId = body.lead_id;
-        if (!leadId && body.lead_name) {
-          const { data: found } = await supabase.from('leads').select('*').ilike('name', `%${body.lead_name}%`).limit(1).single();
-          if (found) leadId = found.id;
-        }
-        if (!leadId) throw new Error('Lead not found. Please provide lead_id or lead_name.');
+        const txOut = await withMysqlTransaction(mysqlPool, async ({ query: txQuery, execute: txExec }) => {
+          let leadId = body.lead_id;
+          if (!leadId && body.lead_name) {
+            const matches = await txQuery(
+              "SELECT id FROM leads WHERE deleted_at IS NULL AND LOWER(COALESCE(name, '')) LIKE LOWER(?) LIMIT 1",
+              [`%${body.lead_name}%`]
+            );
+            if (matches?.[0]) leadId = matches[0].id;
+          }
+          if (!leadId) throw new Error('Lead not found. Please provide lead_id or lead_name.');
 
-        const { data: lead } = await supabase.from('leads').select('*').eq('id', leadId).single();
-        if (!lead) throw new Error('Lead record not found in database.');
+          const leadRows = await txQuery('SELECT * FROM leads WHERE id = ? AND deleted_at IS NULL FOR UPDATE', [leadId]);
+          const lead = leadRows?.[0];
+          if (!lead) throw new Error('Lead record not found in database.');
 
-        const companyName = body.company || lead.company || lead.name;
-        const dealVal = Number(body.project_value || lead.estimated_deal_value || 0);
-
-        let clientId = lead.converted_client_id;
-        let clientData: any;
-
-        if (!clientId) {
-          const { data: newClient, error: clientErr } = await supabase
-            .from('clients')
-            .insert([
-              {
-                name: lead.name,
-                company: companyName,
-                email: lead.email || null,
-                phone: lead.phone || null,
-                total_value: dealVal,
-                notes: `Converted from Lead "${lead.name}" via Cloud AI Assistant. Notes: ${lead.notes || 'None'}`,
-                status: 'Active',
-                partner_id: lead.partner_id || null,
-                partner_name: lead.partner_name || null,
-                partner_code: lead.partner_code || null
-              }
-            ])
-            .select()
-            .single();
-          if (clientErr) throw clientErr;
-          clientData = newClient;
-          clientId = newClient.id;
-        }
-
-        const projectName = body.project_name || `${companyName} - ${lead.interested_service || 'AI Automation'}`;
-        const serviceType = body.service_type || lead.interested_service || 'Workflow Automation';
-        const projectManager = body.project_manager || lead.assigned_to || 'Abhinav Gaikwad';
-
-        const { data: newProj, error: projErr } = await supabase
-          .from('projects')
-          .insert([
-            {
-              name: projectName,
-              client_id: clientId,
-              client_name: companyName,
-              service_type: serviceType,
-              project_manager: projectManager,
-              project_value: dealVal,
-              pending_amount: dealVal,
-              status: 'PLANNING',
-              priority: 'High',
-              progress: 0,
-              description: `Automated onboarding for ${companyName}. Initial scope: ${serviceType}`
+          if (lead.converted_client_id) {
+            const existingClients = await txQuery('SELECT * FROM clients WHERE id = ? AND deleted_at IS NULL LIMIT 1', [lead.converted_client_id]);
+            const existingProjects = lead.converted_project_id
+              ? await txQuery('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL LIMIT 1', [lead.converted_project_id])
+              : [];
+            if (existingClients?.[0]) {
+              const existingMs = existingProjects?.[0]
+                ? await txQuery('SELECT * FROM project_milestones WHERE project_id = ?', [existingProjects[0].id])
+                : [];
+              return {
+                alreadyConverted: true,
+                lead,
+                client: existingClients[0],
+                project: existingProjects?.[0] || null,
+                milestones: existingMs,
+                taskTitles: [] as string[],
+                dealVal: Number(existingClients[0].total_value || lead.estimated_deal_value || 0),
+                companyName: existingClients[0].company || lead.company || lead.name,
+              };
             }
-          ])
-          .select()
-          .single();
-        if (projErr) throw projErr;
-
-        const dueDateWeek = new Date(Date.now() + 7 * 86400 * 1000).toISOString().split('T')[0];
-        const dueDate3Days = new Date(Date.now() + 3 * 86400 * 1000).toISOString().split('T')[0];
-
-        const initialTasks = [
-          {
-            title: `Schedule Kickoff Call with ${lead.name}`,
-            description: `Discuss project architecture, milestones, and confirm stakeholders for ${projectName}.`,
-            client_id: clientId,
-            project_id: newProj.id,
-            assigned_to: projectManager,
-            priority: 'High',
-            status: 'TO DO',
-            due_date: dueDate3Days
-          },
-          {
-            title: `Collect Technical Credentials & Assets (${companyName})`,
-            description: 'Request required API keys, staging URLs, and brand assets for Credentials Vault.',
-            client_id: clientId,
-            project_id: newProj.id,
-            assigned_to: projectManager,
-            priority: 'Medium',
-            status: 'TO DO',
-            due_date: dueDateWeek
-          },
-          {
-            title: `Draft & Issue Milestone 1 Advance Invoice (50%)`,
-            description: `Issue 50% advance invoice (₹${(dealVal * 0.5).toLocaleString('en-IN')}) for ${projectName}.`,
-            client_id: clientId,
-            project_id: newProj.id,
-            assigned_to: 'Accountant',
-            priority: 'High',
-            status: 'TO DO',
-            due_date: dueDate3Days
           }
-        ];
-        await supabase.from('tasks').insert(initialTasks);
 
-        await supabase
-          .from('leads')
-          .update({
-            status: 'WON',
-            converted_client_id: clientId,
-            converted_project_id: newProj.id,
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', leadId);
-
-        await supabase.from('lead_activities').insert([
-          {
-            lead_id: leadId,
-            user_name: 'Cloud AI Assistant',
-            activity_type: 'Status Change',
-            notes: `🎉 Deal Won! Converted to Client "${companyName}" and Project "${projectName}" with initial onboarding tasks created.`
+          let resolvedPartner: any = null;
+          if (lead.partner_id) {
+            const pRows = await txQuery('SELECT * FROM partners WHERE id = ? AND deleted_at IS NULL LIMIT 1', [lead.partner_id]);
+            resolvedPartner = pRows?.[0] || null;
           }
-        ]);
-
-        await supabase.from('audit_logs').insert([
-          {
-            user_name: 'Cloud AI Assistant',
-            user_role: 'Super Admin',
-            action_type: 'CONVERT_LEAD',
-            entity_type: 'Lead',
-            entity_id: leadId,
-            description: `Lead "${lead.name}" converted to Client "${companyName}" (₹${dealVal.toLocaleString('en-IN')}) and Project "${projectName}"`
+          if (!resolvedPartner && lead.partner_code) {
+            const pRows = await txQuery('SELECT * FROM partners WHERE referral_code = ? AND deleted_at IS NULL LIMIT 1', [lead.partner_code]);
+            resolvedPartner = pRows?.[0] || null;
           }
-        ]);
+
+          const companyName = body.company || lead.company || lead.name;
+          const dealVal = parseNumeric(body.project_value ?? body.deal_value ?? lead.estimated_deal_value, 0);
+          const serviceType = body.service_type || lead.interested_service || 'Workflow Automation';
+          const projectManager = body.project_manager || lead.assigned_to || 'Abhinav Gaikwad';
+          const projectName = body.project_name || `${companyName} - ${serviceType}`;
+          const todayStr = new Date().toISOString().split('T')[0];
+          const dueDate30 = new Date(Date.now() + 30 * 86400 * 1000).toISOString().split('T')[0];
+          const nowTs = toMysqlDateTime();
+
+          const clientId = crypto.randomUUID();
+          await txExec(
+            `INSERT INTO clients (id, name, company, email, phone, address, industry, account_manager, total_value, total_paid, outstanding_amount, source, partner_id, partner_name, partner_code, created_by_name, notes, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'AI & Digital Operations', ?, ?, 0, ?, ?, ?, ?, ?, 'Cloud AI Assistant', ?, 'Active', ?, ?)`,
+            [
+              clientId,
+              lead.name,
+              companyName,
+              lead.email || null,
+              lead.phone || null,
+              lead.location || '',
+              projectManager,
+              dealVal,
+              dealVal,
+              lead.source || null,
+              resolvedPartner?.id || null,
+              resolvedPartner?.name || lead.partner_name || null,
+              resolvedPartner?.referral_code || lead.partner_code || null,
+              `Converted from Lead "${lead.name}" via Cloud AI Assistant. Notes: ${lead.notes || 'None'}`,
+              nowTs,
+              nowTs,
+            ]
+          );
+
+          const projectId = crypto.randomUUID();
+          await txExec(
+            `INSERT INTO projects (id, name, client_id, client_name, service_type, project_manager, assigned_team, start_date, due_date, project_value, received_amount, pending_amount, status, priority, progress, description, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'PLANNING', ?, 10, ?, ?, ?)`,
+            [
+              projectId,
+              projectName,
+              clientId,
+              companyName,
+              serviceType,
+              projectManager,
+              JSON.stringify([projectManager]),
+              todayStr,
+              dueDate30,
+              dealVal,
+              dealVal,
+              lead.priority || 'High',
+              `Automated onboarding for ${companyName}. Initial scope: ${serviceType}`,
+              nowTs,
+              nowTs,
+            ]
+          );
+
+          const split = String(body.milestone_split || '50/50');
+          const splitConfigs = split === '40/30/30'
+            ? [
+                { title: 'Project Architecture & Technical Blueprint', days: 7, status: 'In Progress', progress: 20, pct: 0.4 },
+                { title: 'Core Implementation & Alpha Release', days: 20, status: 'Pending', progress: 0, pct: 0.3 },
+                { title: 'Final Handover & Production Go-Live', days: 30, status: 'Pending', progress: 0, pct: 0.3 },
+              ]
+            : split === '30/70'
+              ? [
+                  { title: 'Advance Inception & Architecture Setup', days: 7, status: 'In Progress', progress: 20, pct: 0.3 },
+                  { title: 'Full Delivery & Client Sign-Off', days: 30, status: 'Pending', progress: 0, pct: 0.7 },
+                ]
+              : split === '100'
+                ? [{ title: 'Complete Solution Delivery & Production Sign-Off', days: 30, status: 'In Progress', progress: 10, pct: 1.0 }]
+                : [
+                    { title: 'Project Kickoff & Architecture', days: 7, status: 'In Progress', progress: 20, pct: 0.5 },
+                    { title: 'Final Handover & Delivery', days: 30, status: 'Pending', progress: 0, pct: 0.5 },
+                  ];
+
+          const createdMilestones: any[] = [];
+          for (let i = 0; i < splitConfigs.length; i++) {
+            const cfg = splitConfigs[i];
+            const msId = crypto.randomUUID();
+            const msDue = new Date(Date.now() + cfg.days * 86400 * 1000).toISOString().split('T')[0];
+            const msAmt = Math.round(dealVal * cfg.pct);
+            await txExec(
+              `INSERT INTO project_milestones (id, project_id, title, due_date, status, progress, amount, order_index)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              [msId, projectId, cfg.title, msDue, cfg.status, cfg.progress, msAmt, i]
+            );
+            createdMilestones.push({ id: msId, title: cfg.title, amount: msAmt, due_date: msDue });
+          }
+
+          const dueDateWeek = new Date(Date.now() + 7 * 86400 * 1000).toISOString().split('T')[0];
+          const dueDate3Days = new Date(Date.now() + 3 * 86400 * 1000).toISOString().split('T')[0];
+          const starterTasks = [
+            {
+              title: `Schedule Kickoff Call with ${lead.name}`,
+              description: `Discuss project architecture, milestones, and confirm stakeholders for ${projectName}.`,
+              assignedTo: projectManager,
+              priority: 'High',
+              dueDate: dueDate3Days,
+            },
+            {
+              title: `Collect Technical Credentials & Assets (${companyName})`,
+              description: 'Request required API keys, staging URLs, and brand assets for Credentials Vault.',
+              assignedTo: projectManager,
+              priority: 'Medium',
+              dueDate: dueDateWeek,
+            },
+            {
+              title: 'Draft & Issue Milestone 1 Advance Invoice (50%)',
+              description: `Issue advance invoice (₹${Math.round(dealVal * 0.5).toLocaleString('en-IN')}) for ${projectName}.`,
+              assignedTo: 'Accountant',
+              priority: 'High',
+              dueDate: dueDate3Days,
+            },
+          ];
+
+          for (const task of starterTasks) {
+            await txExec(
+              `INSERT INTO tasks (id, title, description, client_id, project_id, assigned_to, priority, status, due_date, estimated_hours, actual_hours, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'TO DO', ?, 4, 0, ?, ?)`,
+              [crypto.randomUUID(), task.title, task.description, clientId, projectId, task.assignedTo, task.priority, task.dueDate, nowTs, nowTs]
+            );
+          }
+
+          await txExec(
+            "UPDATE leads SET status = 'WON', probability = 100, sop_stage = 'Won — Advance Received', converted_client_id = ?, converted_project_id = ?, updated_at = ? WHERE id = ?",
+            [clientId, projectId, nowTs, leadId]
+          );
+
+          const matchedRefs = await txQuery(
+            'SELECT * FROM partner_referrals WHERE deleted_at IS NULL AND (lead_id = ? OR (client_email IS NOT NULL AND ? IS NOT NULL AND LOWER(client_email) = LOWER(?))) FOR UPDATE',
+            [leadId, lead.email || null, lead.email || null]
+          );
+          if (matchedRefs && matchedRefs.length > 0) {
+            for (const ref of matchedRefs) {
+              const pendingPay = Math.max(0, dealVal - (Number(ref.total_paid) || 0));
+              await txExec(
+                "UPDATE partner_referrals SET client_id = ?, project_id = ?, deal_status = 'WON', sop_stage = 'Won — Advance Received', deal_value = ?, pending_payment = ?, updated_at = ? WHERE id = ?",
+                [clientId, projectId, dealVal, pendingPay, nowTs, ref.id]
+              );
+            }
+          } else if (resolvedPartner) {
+            const rawRate = Number(
+              resolvedPartner.is_custom_rate && resolvedPartner.custom_commission_rate
+                ? resolvedPartner.custom_commission_rate
+                : resolvedPartner.commission_rate
+            ) || 0.10;
+            const commRate = rawRate >= 1 ? rawRate / 100 : rawRate;
+            await txExec(
+              `INSERT INTO partner_referrals (id, partner_id, lead_id, client_id, project_id, client_name, client_email, client_phone, company, project_type, deal_value, total_paid, pending_payment, deal_status, sop_stage, payment_status, commission_rate, commission_earned, commission_paid, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'WON', 'Won — Advance Received', 'Pending', ?, 0, 0, 'Auto-linked via Cloud AI Assistant lead conversion.', ?, ?)`,
+              [
+                crypto.randomUUID(),
+                resolvedPartner.id,
+                leadId,
+                clientId,
+                projectId,
+                lead.name,
+                lead.email || null,
+                lead.phone || null,
+                companyName,
+                serviceType,
+                dealVal,
+                dealVal,
+                commRate,
+                nowTs,
+                nowTs,
+              ]
+            );
+          }
+
+          await reconcileClientTotalValue({ clientId, query: txQuery, execute: txExec });
+
+          await txExec(
+            `INSERT INTO lead_activities (id, lead_id, user_name, activity_type, notes, created_at)
+             VALUES (?, ?, 'Cloud AI Assistant', 'Status Change', ?, ?)`,
+            [
+              crypto.randomUUID(),
+              leadId,
+              `🎉 Deal Won! Converted to Client "${companyName}" and Project "${projectName}" with ${createdMilestones.length} milestones & ${starterTasks.length} kickoff tasks created.`,
+              nowTs,
+            ]
+          );
+
+          await txExec(
+            'INSERT INTO audit_logs (id, user_name, user_role, action_type, entity_type, entity_id, description) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [
+              crypto.randomUUID(),
+              'Cloud AI Assistant',
+              'Super Admin',
+              'CONVERT_LEAD',
+              'Lead',
+              leadId,
+              `Lead "${lead.name}" converted to Client "${companyName}" (₹${dealVal.toLocaleString('en-IN')}) and Project "${projectName}"`,
+            ]
+          );
+
+          const [clientRow] = await txQuery('SELECT * FROM clients WHERE id = ? LIMIT 1', [clientId]);
+          const [projRow] = await txQuery('SELECT * FROM projects WHERE id = ? LIMIT 1', [projectId]);
+
+          return {
+            alreadyConverted: false,
+            lead: { ...lead, status: 'WON', converted_client_id: clientId, converted_project_id: projectId },
+            client: clientRow,
+            project: projRow,
+            milestones: createdMilestones,
+            taskTitles: starterTasks.map((t) => t.title),
+            dealVal,
+            companyName,
+          };
+        });
 
         result = {
           success: true,
-          message: `🎉 Deal Won! Successfully onboarded "${companyName}". Client, Project, and 3 kickoff tasks created.`,
+          message: txOut.alreadyConverted
+            ? `Lead was already converted into Client "${txOut.companyName}". Returned existing onboarding records without duplicating.`
+            : `🎉 Deal Won! Successfully onboarded "${txOut.companyName}". Client, Project, ${txOut.milestones.length} milestones, and ${txOut.taskTitles.length} kickoff tasks created.`,
           data: {
+            already_converted: txOut.alreadyConverted,
             lead_status: 'WON',
-            client: clientData || { id: clientId, company: companyName },
-            project: newProj,
-            onboarding_tasks_created: initialTasks.map(t => t.title)
-          }
+            client: txOut.client,
+            project: txOut.project,
+            milestones: txOut.milestones,
+            onboarding_tasks_created: txOut.taskTitles,
+          },
         };
         break;
       }
@@ -1274,49 +1514,63 @@ export const handler = async (event: any) => {
       }
 
       case 'calculate_partner_commissions': {
-        const partnerRef = (body.partner_code || body.partner_name || '').trim();
-        if (!partnerRef) throw new Error('partner_code or partner_name is required.');
+        const partnerRef = (body.partner_code || body.partner_name || body.partner_id || '').trim();
+        if (!partnerRef) throw new Error('partner_code, partner_name, or partner_id is required.');
 
         const { data: partner } = await supabase
           .from('partners')
           .select('*')
-          .or(`referral_code.ilike.%${partnerRef}%,name.ilike.%${partnerRef}%`)
+          .or(`id.eq.${partnerRef},referral_code.ilike.%${partnerRef}%,name.ilike.%${partnerRef}%`)
           .limit(1)
           .single();
+        if (!partner) throw new Error(`Partner matching "${partnerRef}" not found.`);
 
-        let leadQuery = supabase.from('leads').select('*').eq('status', 'WON');
-        if (partner?.id) {
-          leadQuery = leadQuery.or(`partner_id.eq.${partner.id},partner_code.ilike.%${partner.referral_code}%`);
-        } else {
-          leadQuery = leadQuery.or(`partner_code.ilike.%${partnerRef}%,partner_name.ilike.%${partnerRef}%`);
-        }
+        const [{ data: referrals }, { data: payouts }] = await Promise.all([
+          supabase.from('partner_referrals').select('*').eq('partner_id', partner.id),
+          supabase.from('partner_payouts').select('*').eq('partner_id', partner.id)
+        ]);
 
-        const { data: wonLeads } = await leadQuery;
-        const leads = wonLeads || [];
-
-        const totalRevenue = leads.reduce((sum: number, l: any) => sum + (Number(l.estimated_deal_value) || 0), 0);
-        const commissionRate = partner?.commission_rate || 0.10;
-        const totalCommissionEarned = Math.round(totalRevenue * commissionRate);
-        const paidCommission = Number(partner?.paid_earnings || 0);
-        const pendingPayout = Math.max(0, totalCommissionEarned - paidCommission);
+        const refList = referrals || [];
+        const payoutList = payouts || [];
+        const totalCashCollected = refList.reduce((sum: number, r: any) => sum + (Number(r.total_paid) || 0), 0);
+        const totalCommissionEarned = Math.round(refList.reduce((sum: number, r: any) => sum + (Number(r.commission_earned) || 0), 0));
+        const paidCommission = Math.round(
+          payoutList
+            .filter((p: any) => p.status === 'Completed' || p.status === 'Paid')
+            .reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0)
+        );
+        const reservedCommission = Math.round(
+          payoutList
+            .filter((p: any) => ['Completed', 'Paid', 'Pending'].includes(p.status))
+            .reduce((sum: number, p: any) => sum + (Number(p.amount) || 0), 0)
+        );
+        const availablePayout = Math.max(0, totalCommissionEarned - reservedCommission);
+        const rawRate = Number(partner.is_custom_rate && partner.custom_commission_rate ? partner.custom_commission_rate : partner.commission_rate) || 0.10;
+        const effectiveRate = rawRate >= 1 ? rawRate / 100 : rawRate;
 
         result = {
           success: true,
-          message: `Commission breakdown calculated for Partner "${partner?.name || partnerRef}"`,
+          message: `Commission ledger breakdown calculated for Partner "${partner.name}"`,
           data: {
-            partner_name: partner?.name || partnerRef,
-            referral_code: partner?.referral_code || partnerRef,
-            commission_rate_percentage: `${Math.round(commissionRate * 100)}%`,
-            total_won_deals_count: leads.length,
-            total_revenue_generated: totalRevenue,
+            partner_id: partner.id,
+            partner_name: partner.name,
+            referral_code: partner.referral_code,
+            commission_rate_percentage: `${Math.round(effectiveRate * 1000) / 10}%`,
+            total_referrals_count: refList.length,
+            total_won_deals_count: refList.filter((r: any) => r.deal_status === 'WON' || Number(r.total_paid) > 0).length,
+            total_revenue_collected: totalCashCollected,
             total_commission_earned: totalCommissionEarned,
             commission_already_paid: paidCommission,
-            pending_payout_balance: pendingPayout,
-            attributed_deals: leads.map((l: any) => ({
-              client_name: l.name,
-              company: l.company,
-              deal_value: l.estimated_deal_value,
-              commission_for_deal: Math.round((Number(l.estimated_deal_value) || 0) * commissionRate)
+            commission_reserved_or_pending: reservedCommission - paidCommission,
+            available_payout_balance: availablePayout,
+            attributed_deals: refList.map((r: any) => ({
+              client_name: r.client_name,
+              company: r.company,
+              deal_value: Number(r.deal_value) || 0,
+              cash_collected: Number(r.total_paid) || 0,
+              commission_rate: Number(r.commission_rate) || effectiveRate,
+              commission_earned: Number(r.commission_earned) || 0,
+              deal_status: r.deal_status
             }))
           }
         };
@@ -1605,38 +1859,103 @@ export const handler = async (event: any) => {
       }
 
       case 'record_partner_payout': {
-        const partnerRef = body.partner_code || body.partner_id;
+        const partnerRef = (body.partner_code || body.partner_id || '').trim();
         const amount = parseNumeric(body.amount, 0);
-        if (!partnerRef || !amount) throw new Error('partner_code and valid amount are required.');
+        if (!partnerRef || !Number.isFinite(amount) || amount <= 0) {
+          throw new Error('partner_code (or partner_id) and positive amount are required.');
+        }
+        const MIN_PAYOUT_INR = 1000;
+        if (amount < MIN_PAYOUT_INR) {
+          throw new Error(`Minimum payout threshold is ₹${MIN_PAYOUT_INR.toLocaleString('en-IN')}.`);
+        }
 
-        const { data: partner } = await supabase
-          .from('partners')
-          .select('*')
-          .or(`referral_code.ilike.%${partnerRef}%,id.eq.${partnerRef}`)
-          .limit(1)
-          .single();
-        if (!partner) throw new Error('Partner not found.');
+        const payoutOut = await withMysqlTransaction(mysqlPool, async ({ query: txQuery, execute: txExec }) => {
+          const matchedPartners = await txQuery(
+            `SELECT * FROM partners WHERE deleted_at IS NULL AND (id = ? OR LOWER(COALESCE(referral_code, '')) LIKE LOWER(?)) LIMIT 1 FOR UPDATE`,
+            [partnerRef, `%${partnerRef}%`]
+          );
+          const partner = matchedPartners?.[0];
+          if (!partner) throw new Error('Partner not found.');
 
-        const { data: payout, error: payErr } = await supabase.from('partner_payouts').insert([
-          {
-            partner_id: partner.id,
-            amount: amount,
-            payout_date: new Date().toISOString().split('T')[0],
-            payment_method: body.payment_method || partner.payout_method || 'UPI',
-            transaction_ref: body.transaction_ref || `TXN-${Date.now()}`,
-            status: 'Completed',
-            notes: body.notes || 'Commission Payout via Cloud AI Assistant'
+          let payoutDetails = partner.payout_details;
+          if (typeof payoutDetails === 'string') {
+            try { payoutDetails = JSON.parse(payoutDetails); } catch { payoutDetails = {}; }
           }
-        ]).select().single();
-        if (payErr) throw payErr;
+          const pan = String(body.pan_tax_id || body.panTaxId || payoutDetails?.panTaxId || '').trim().toUpperCase();
+          if (!/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(pan)) {
+            throw new Error('Valid 10-character Indian PAN is required before commission withdrawal (TDS Sec 194H).');
+          }
 
-        const newPaidEarnings = (Number(partner.paid_earnings) || 0) + amount;
-        await supabase.from('partners').update({ paid_earnings: newPaidEarnings }).eq('id', partner.id);
+          const earnedRows = await txQuery(
+            'SELECT COALESCE(SUM(commission_earned), 0) AS totalEarned FROM partner_referrals WHERE partner_id = ? AND deleted_at IS NULL',
+            [partner.id]
+          );
+          const reservedRows = await txQuery(
+            "SELECT COALESCE(SUM(amount), 0) AS reserved FROM partner_payouts WHERE partner_id = ? AND deleted_at IS NULL AND status IN ('Completed', 'Paid', 'Pending')",
+            [partner.id]
+          );
+          const availableBalance = Math.max(
+            0,
+            Math.round(Number(earnedRows?.[0]?.totalEarned || 0) - Number(reservedRows?.[0]?.reserved || 0))
+          );
+          if (amount > availableBalance) {
+            throw new Error(`Requested payout (₹${amount.toLocaleString('en-IN')}) exceeds available unlocked balance (₹${availableBalance.toLocaleString('en-IN')}).`);
+          }
+
+          const payoutId = crypto.randomUUID();
+          const tdsRate = 0.05;
+          const tdsAmount = Math.round(amount * tdsRate);
+          const netDisbursed = Math.max(0, amount - tdsAmount);
+          const voucherNumber = `VCH-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+          const payoutDate = String(body.payout_date || new Date().toISOString().split('T')[0]).slice(0, 10);
+          const payoutStatus = body.status === 'Pending' ? 'Pending' : 'Completed';
+          const txRef = body.transaction_ref || `TXN-${Date.now()}`;
+          const method = body.payment_method || partner.payout_method || 'UPI';
+          const notes = body.notes || `Commission Payout via Cloud AI Assistant (PAN: ${pan}, 5% TDS: ₹${tdsAmount.toLocaleString('en-IN')})`;
+          const nowTs = toMysqlDateTime();
+
+          await txExec(
+            `INSERT INTO partner_payouts (id, partner_id, amount, payout_date, payment_method, transaction_ref, status, tds_rate, tds_amount, net_disbursed, voucher_number, pan_tax_id, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [payoutId, partner.id, amount, payoutDate, method, txRef, payoutStatus, tdsRate, tdsAmount, netDisbursed, voucherNumber, pan, notes, nowTs]
+          );
+
+          const wallet = await reconcilePartnerWallet({ partnerId: partner.id, query: txQuery, execute: txExec });
+
+          await txExec(
+            'INSERT INTO audit_logs (id, user_name, user_role, action_type, entity_type, entity_id, description) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [
+              crypto.randomUUID(),
+              'Cloud AI Assistant',
+              'Super Admin',
+              'CREATE',
+              'Partner',
+              payoutId,
+              `Recorded ${payoutStatus} payout ${voucherNumber} of ₹${amount.toLocaleString('en-IN')} (Net after 5% TDS: ₹${netDisbursed.toLocaleString('en-IN')}) for Partner "${partner.name}"`,
+            ]
+          );
+
+          return {
+            payout: {
+              id: payoutId,
+              partner_id: partner.id,
+              amount,
+              tds_rate: tdsRate,
+              tds_amount: tdsAmount,
+              net_disbursed: netDisbursed,
+              voucher_number: voucherNumber,
+              status: payoutStatus,
+              transaction_ref: txRef,
+            },
+            partnerName: partner.name,
+            wallet,
+          };
+        });
 
         result = {
           success: true,
-          message: `Payout of ₹${amount.toLocaleString('en-IN')} recorded for Partner "${partner.name}". Updated total paid: ₹${newPaidEarnings.toLocaleString('en-IN')}`,
-          data: payout
+          message: `Payout ${payoutOut.payout.voucher_number} of ₹${amount.toLocaleString('en-IN')} (Net ₹${payoutOut.payout.net_disbursed.toLocaleString('en-IN')} after 5% TDS) recorded for Partner "${payoutOut.partnerName}".`,
+          data: payoutOut,
         };
         break;
       }
@@ -1943,8 +2262,8 @@ export const handler = async (event: any) => {
             {
               platform_name: platformName,
               username: username,
-              password_encrypted: body.password || body.password_encrypted || '',
-              api_key_encrypted: body.api_key || body.api_key_encrypted || '',
+              password_encrypted: encryptVaultSecretForDb(String(body.password || body.password_encrypted || '')),
+              api_key_encrypted: encryptVaultSecretForDb(String(body.api_key || body.api_key_encrypted || '')),
               service_url: body.service_url || null,
               environment: body.environment || 'Production',
               client_id: clientId || null,
@@ -2061,10 +2380,11 @@ export const handler = async (event: any) => {
               'get_daily_briefing', 'get_financial_summary', 'search_leads', 'create_lead',
               'update_lead', 'log_lead_activity', 'convert_lead_to_client', 'search_clients',
               'create_client', 'update_client', 'list_projects', 'create_project', 'update_project',
-              'get_tasks', 'create_task', 'update_task', 'record_payment', 'get_upcoming_events',
-              'schedule_event', 'manage_milestones', 'manage_invoices', 'manage_quotations',
-              'manage_issues', 'manage_expenses', 'manage_vault', 'manage_agreements',
-              'manage_partners', 'manage_calendar', 'manage_team'
+              'update_milestone', 'get_tasks', 'create_task', 'update_task', 'list_invoices',
+              'create_invoice', 'record_payment', 'create_quotation', 'record_expense',
+              'list_issues', 'resolve_issue', 'calculate_partner_commissions',
+              'create_partner_referral', 'record_partner_payout', 'get_upcoming_events',
+              'schedule_event'
             ]
           })
         };

@@ -9,8 +9,14 @@ import {
 } from 'lucide-react';
 import { Project, ProjectStatus, Priority, ProjectMilestone } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
+import { computeProjectProgress, diffCalendarDays } from '../../lib/crmHelpers';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { BatchActionBar } from './BatchActionBar';
 
 interface ProjectsViewProps {
   onNavigate: (route: string, entityId?: string) => void;
@@ -46,7 +52,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
     addMilestone, updateMilestone, deleteMilestone, createInvoiceFromMilestone,
     addTask, clients, tasks, documents, expenses, currentUser, teamMembers,
     issues, addIssue, updateIssue, updateIssueStatus, deleteIssue, convertIssueToTask,
-    isProjectOnboarded, getProjectPortalUrl, regenerateProjectPortalToken, toggleProjectPortal
+    isProjectOnboarded, getProjectPortalUrl, regenerateProjectPortalToken, toggleProjectPortal,
+    hasPermission, canPerformAction, batchMutateRecords
   } = store;
 
   const [viewMode, setViewMode] = useState<'grid' | 'kanban' | 'table'>('table');
@@ -57,27 +64,33 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
   const [selectedManager, setSelectedManager] = useState<string>('All');
   const [selectedPriority, setSelectedPriority] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'progress' | 'dueDate' | 'value' | 'recent'>('dueDate');
+  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // Drag & drop state for Kanban
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null);
 
-  // Active Project Detail Drawer / Modal
+  // Active Project in Drawer & local smooth slider value (persisted only on release)
   const [activeProject, setActiveProject] = useState<Project | null>(null);
-  const [activeDrawerTab, setActiveDrawerTab] = useState<'overview' | 'milestones' | 'tasks' | 'issues' | 'team'>('overview');
+  const [sliderProgress, setSliderProgress] = useState<number>(0);
+  const [activeDrawerTab, setActiveDrawerTab] = useState<'overview' | 'milestones' | 'tasks' | 'issues' | 'documents' | 'team'>('overview');
   const [portalShareProject, setPortalShareProject] = useState<Project | null>(null);
   const [copiedPortalUrl, setCopiedPortalUrl] = useState(false);
   const [activeScreenshot, setActiveScreenshot] = useState<string | null>(null);
+  const [projectTokenToRegen, setProjectTokenToRegen] = useState<Project | null>(null);
 
-  // Dynamic progress calculation helper
+  // Unified dynamic progress calculation helper across all CRM modules
   const getProjectDynamicProgress = (project: Project): number => {
     const projectTasks = tasks.filter(t => t.projectId === project.id);
     const projectMilestones = project.milestones || [];
-    const total = projectTasks.length + projectMilestones.length;
-    if (total === 0) return project.progress || 0;
-    const completed = 
-      projectTasks.filter(t => t.status === 'COMPLETED').length + 
-      projectMilestones.filter(m => m.status === 'Completed').length;
-    return Math.round((completed / total) * 100);
+    if (projectMilestones.length > 0) {
+      return computeProjectProgress(project);
+    }
+    if (projectTasks.length > 0) {
+      const completed = projectTasks.filter(t => t.status === 'COMPLETED').length;
+      return Math.round((completed / projectTasks.length) * 100);
+    }
+    return computeProjectProgress(project);
   };
 
   const formatFriendlyDueDate = (dateStr: string | null | undefined) => {
@@ -139,6 +152,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [editingMilestone, setEditingMilestone] = useState<ProjectMilestone | null>(null);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
 
   // Quick Task Creation inside project drawer
@@ -158,12 +172,27 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
     if (initialSelectedId === 'new') {
       setIsAddModalOpen(true);
       onNavigate('projects', undefined);
+    } else if (initialSelectedId?.startsWith('new:')) {
+      const targetClientId = initialSelectedId.slice(4);
+      if (targetClientId && clients.length === 0) return;
+      const targetClient = clients.find(c => c.id === targetClientId) || clients[0];
+      if (targetClient) {
+        setNewProject(prev => ({
+          ...prev,
+          clientId: targetClient.id,
+          clientName: targetClient.company
+        }));
+      }
+      setIsAddModalOpen(true);
+      onNavigate('projects', undefined);
     } else if (initialSelectedId) {
       const match = projects.find(p => p.id === initialSelectedId);
-      if (match) setActiveProject(match);
-      onNavigate('projects', undefined);
+      if (match) {
+        setActiveProject(match);
+        onNavigate('projects', undefined);
+      }
     }
-  }, [initialSelectedId]);
+  }, [initialSelectedId, projects, clients, onNavigate]);
 
   // Form State for new project
   const [newProject, setNewProject] = useState({
@@ -176,13 +205,25 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
     startDate: new Date().toISOString().split('T')[0],
     dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     projectValue: 25000,
-    receivedAmount: 12500,
-    pendingAmount: 12500,
+    receivedAmount: 0,
+    pendingAmount: 25000,
     status: 'PLANNING' as ProjectStatus,
     priority: 'High' as Priority,
     progress: 10,
     description: ''
   });
+
+  useEffect(() => {
+    if (clients.length === 0) return;
+    setNewProject(prev => {
+      if (prev.clientId && clients.some(c => c.id === prev.clientId)) return prev;
+      return {
+        ...prev,
+        clientId: clients[0].id,
+        clientName: clients[0].company
+      };
+    });
+  }, [clients]);
 
   // Dynamic filter lists
   const dynamicServices = useMemo(() => {
@@ -277,9 +318,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
       toast.error('Validation Error', 'Please enter a valid project name.');
       return;
     }
-    const matchedClient = clients.find(c => c.id === newProject.clientId);
+    const matchedClient = clients.find(c => c.id === newProject.clientId) || clients[0];
     addProject({
       ...newProject,
+      clientId: matchedClient ? matchedClient.id : newProject.clientId,
       clientName: matchedClient ? matchedClient.company : newProject.clientName
     });
     setIsAddModalOpen(false);
@@ -293,8 +335,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
       startDate: new Date().toISOString().split('T')[0],
       dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       projectValue: 25000,
-      receivedAmount: 12500,
-      pendingAmount: 12500,
+      receivedAmount: 0,
+      pendingAmount: 25000,
       status: 'PLANNING',
       priority: 'High',
       progress: 10,
@@ -305,9 +347,19 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
   const handleSaveEditProject = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProject) return;
-    updateProject(editingProject.id, editingProject);
+    const matchedClient = editingProject.clientId ? clients.find(c => c.id === editingProject.clientId) : undefined;
+    const nextValue = Number(editingProject.projectValue) || 0;
+    const nextReceived = Number(editingProject.receivedAmount) || 0;
+    const finalized: Project = {
+      ...editingProject,
+      clientName: matchedClient ? matchedClient.company : editingProject.clientName,
+      projectValue: nextValue,
+      receivedAmount: nextReceived,
+      pendingAmount: Math.max(0, nextValue - nextReceived)
+    };
+    updateProject(editingProject.id, finalized);
     if (activeProject?.id === editingProject.id) {
-      setActiveProject(editingProject);
+      setActiveProject(finalized);
     }
     setEditingProject(null);
   };
@@ -343,7 +395,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
 
   const handleAddQuickTask = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentActiveProject || !newQuickTaskTitle.trim()) return;
+    if (!currentActiveProject) return;
+    if (!newQuickTaskTitle.trim()) {
+      toast.warning('Task Title Required', 'Please enter a sprint deliverable title.');
+      return;
+    }
     addTask({
       title: newQuickTaskTitle,
       description: `Task created from Project Hub: ${currentActiveProject.name}`,
@@ -449,12 +505,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
             </button>
           </div>
 
-          <button
-            onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer btn-press"
-          >
-            <Plus size={15} /> New Project
-          </button>
+          {canPerformAction('projects', 'create') && (
+            <button
+              onClick={() => setIsAddModalOpen(true)}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer btn-press"
+            >
+              <Plus size={15} /> New Project
+            </button>
+          )}
         </div>
       </div>
 
@@ -605,62 +663,89 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
 
           <div className="flex items-center gap-2 flex-wrap">
             {/* Service Type Filter */}
-            <select
-              value={selectedService}
-              onChange={(e) => setSelectedService(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300 max-w-[170px] truncate"
-            >
-              <option value="All">All Services ({dynamicServices.length})</option>
-              {dynamicServices.map(s => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Filter by service type"
+                value={selectedService}
+                onChange={(val) => setSelectedService(val)}
+                options={[
+                  { value: 'All', label: `All Services (${dynamicServices.length})` },
+                  ...dynamicServices.map(s => ({ value: s, label: s }))
+                ]}
+              />
+            </div>
 
             {/* Client Filter */}
-            <select
-              value={selectedClient}
-              onChange={(e) => setSelectedClient(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300 max-w-[170px] truncate"
-            >
-              <option value="All">All Clients ({dynamicClients.length})</option>
-              {dynamicClients.map(c => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Filter by client"
+                value={selectedClient}
+                onChange={(val) => setSelectedClient(val)}
+                options={[
+                  { value: 'All', label: `All Clients (${dynamicClients.length})` },
+                  ...dynamicClients.map(c => ({ value: c, label: c }))
+                ]}
+              />
+            </div>
 
             {/* Manager Filter */}
-            <select
-              value={selectedManager}
-              onChange={(e) => setSelectedManager(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All PMs</option>
-              {dynamicManagers.map(m => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by project manager"
+                value={selectedManager}
+                onChange={(val) => setSelectedManager(val)}
+                options={[
+                  { value: 'All', label: 'All PMs' },
+                  ...dynamicManagers.map(m => ({ value: m, label: m }))
+                ]}
+              />
+            </div>
+
+            {/* Priority Filter */}
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by priority"
+                value={selectedPriority}
+                onChange={(val) => setSelectedPriority(val)}
+                options={[
+                  { value: 'All', label: 'All Priorities' },
+                  { value: 'Urgent', label: 'Urgent' },
+                  { value: 'High', label: 'High' },
+                  { value: 'Medium', label: 'Medium' },
+                  { value: 'Low', label: 'Low' }
+                ]}
+              />
+            </div>
 
             {/* Sorting */}
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="dueDate">Sort: Nearest Due Date</option>
-              <option value="progress">Sort: Progress %</option>
-              <option value="value">Sort: Project Value</option>
-              <option value="recent">Sort: Recently Added</option>
-            </select>
+            <div className="w-44">
+              <CustomSelect
+                ariaLabel="Sort projects"
+                value={sortBy}
+                onChange={(val) => setSortBy(val as any)}
+                options={[
+                  { value: 'dueDate', label: 'Sort: Nearest Due Date' },
+                  { value: 'progress', label: 'Sort: Progress %' },
+                  { value: 'value', label: 'Sort: Project Value' },
+                  { value: 'recent', label: 'Sort: Recently Added' }
+                ]}
+              />
+            </div>
           </div>
         </div>
 
         {/* Active Filter Badges */}
-        {(searchQuery || selectedStatus !== 'All' || selectedService !== 'All' || selectedClient !== 'All' || selectedManager !== 'All') && (
+        {(searchQuery || selectedStatus !== 'All' || selectedService !== 'All' || selectedClient !== 'All' || selectedManager !== 'All' || selectedPriority !== 'All') && (
           <div className="flex items-center gap-2 pt-2 border-t border-gray-100 text-xs text-gray-500 flex-wrap">
             <span className="font-semibold">Active Filters ({filteredProjects.length} projects):</span>
             {searchQuery && (
               <span className="px-2 py-0.5 bg-gray-100 text-gray-800 rounded-md font-medium flex items-center gap-1">
                 "{searchQuery}" <X size={11} className="cursor-pointer" onClick={() => setSearchQuery('')} />
+              </span>
+            )}
+            {selectedPriority !== 'All' && (
+              <span className="px-2 py-0.5 bg-amber-50 text-amber-700 rounded-md font-medium flex items-center gap-1">
+                Priority: {selectedPriority} <X size={11} className="cursor-pointer" onClick={() => setSelectedPriority('All')} />
               </span>
             )}
             {selectedStatus !== 'All' && (
@@ -750,20 +835,24 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                         }`}>
                           {project.priority}
                         </span>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setEditingProject(project); }}
-                          className="p-1 text-gray-400 hover:text-indigo-600 rounded cursor-pointer btn-press"
-                          title="Edit Project"
-                        >
-                          <Edit3 size={13} />
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setProjectToDelete(project); }}
-                          className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
-                          title="Delete Project"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {canPerformAction('projects', 'edit') && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setEditingProject(project); }}
+                            className="p-1 text-gray-400 hover:text-indigo-600 rounded cursor-pointer btn-press"
+                            title="Edit Project"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                        )}
+                        {canPerformAction('projects', 'delete') && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setProjectToDelete(project); }}
+                            className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
+                            title="Delete Project"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -873,7 +962,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
 
       {/* Row 4: Kanban Board View */}
       {viewMode === 'kanban' && (
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-4 overflow-x-auto pb-4">
+        <div className="flex flex-col md:flex-row gap-4 md:overflow-x-auto pb-4 crm-scrollbar">
           {KANBAN_STAGES.map(stage => {
             const stageProjects = filteredProjects.filter(p => p.status === stage);
 
@@ -882,7 +971,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                 key={stage}
                 onDragOver={handleDragOver}
                 onDrop={(e) => handleDrop(e, stage)}
-                className="bg-gray-50/80 rounded-2xl p-3.5 border border-gray-200/70 flex flex-col min-w-[240px] transition-colors hover:border-black/30"
+                className="bg-gray-50/80 rounded-2xl p-3.5 border border-gray-200/70 flex flex-col w-full md:w-72 md:shrink-0 transition-colors hover:border-black/30"
               >
                 <div className="flex items-center justify-between mb-3 px-1">
                   <span className="font-extrabold text-xs text-gray-800 tracking-wide">{stage}</span>
@@ -952,10 +1041,19 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
       {/* Row 5: Table View */}
       {viewMode === 'table' && (
         <div className="bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="responsive-table overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider">
                 <tr>
+                  <th className="py-3.5 pl-4 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all projects"
+                      checked={filteredProjects.length > 0 && selectedProjectIds.length === filteredProjects.length}
+                      onChange={(e) => setSelectedProjectIds(e.target.checked ? filteredProjects.map(p => p.id) : [])}
+                      className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                    />
+                  </th>
                   <th className="py-3.5 px-4">Project & Client</th>
                   <th className="py-3.5 px-3">Service</th>
                   <th className="py-3.5 px-3">Stage</th>
@@ -969,7 +1067,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
               <tbody className="divide-y divide-gray-100 text-gray-700">
                 {filteredProjects.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
+                    <td colSpan={9} className="py-12 text-center text-gray-400 text-xs">
                       No projects found matching the criteria.
                     </td>
                   </tr>
@@ -984,6 +1082,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                           : 'hover:bg-gray-50/80 border-transparent'
                       }`}
                     >
+                      <td className="py-3.5 pl-4" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select project ${project.name}`}
+                          checked={selectedProjectIds.includes(project.id)}
+                          onChange={(e) => setSelectedProjectIds(prev => e.target.checked ? [...prev, project.id] : prev.filter(id => id !== project.id))}
+                          className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3.5 px-4">
                         <div className="font-extrabold text-gray-900 text-xs group-hover:text-indigo-600 transition-colors">{project.name}</div>
                         <div className="text-[11px] text-gray-400">{project.clientName}</div>
@@ -1049,20 +1156,24 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                           >
                             <Share2 size={14} />
                           </button>
-                          <button
-                            onClick={() => setEditingProject(project)}
-                            className="p-1 text-gray-400 hover:text-black rounded cursor-pointer btn-press"
-                            title="Edit Project"
-                          >
-                            <Edit3 size={13} />
-                          </button>
-                          <button
-                            onClick={() => setProjectToDelete(project)}
-                            className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
-                            title="Delete Project"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canPerformAction('projects', 'edit') && (
+                            <button
+                              onClick={() => setEditingProject(project)}
+                              className="p-1 text-gray-400 hover:text-black rounded cursor-pointer btn-press"
+                              title="Edit Project"
+                            >
+                              <Edit3 size={13} />
+                            </button>
+                          )}
+                          {canPerformAction('projects', 'delete') && (
+                            <button
+                              onClick={() => setProjectToDelete(project)}
+                              className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer btn-press"
+                              title="Delete Project"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1075,27 +1186,26 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
       )}
 
       {/* Row 6: 360° Project Operations Pop-up Modal */}
-      <AnimatePresence>
-        {currentActiveProject && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md"
-            onClick={() => setActiveProject(null)}
+      {currentActiveProject && (
+        <NativeModal
+          isOpen={Boolean(currentActiveProject)}
+          onClose={() => setActiveProject(null)}
+          titleId="project-ops-modal-title"
+          backdropClassName="backdrop:bg-black/75 backdrop:backdrop-blur-md"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="bg-white w-full max-w-4xl max-h-[90dvh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
           >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 14 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 14 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white w-full max-w-4xl max-h-[90vh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
-            >
-              {/* Modal Sticky Header & Controls */}
-              <div className="p-5 sm:p-6 pb-2 border-b border-gray-100 bg-white/95 backdrop-blur-md shrink-0">
-                {/* Header */}
-                <div className="flex items-start justify-between pb-4 border-b border-gray-100">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <h2 className="text-xl font-extrabold text-gray-900">{currentActiveProject.name}</h2>
+            {/* Modal Sticky Header & Controls */}
+            <div className="p-5 sm:p-6 pb-2 border-b border-gray-100 bg-white/95 backdrop-blur-md shrink-0">
+              {/* Header */}
+              <div className="flex items-start justify-between pb-4 border-b border-gray-100">
+                <div>
+                  <div className="flex items-center gap-2 mb-1 flex-wrap">
+                    <h2 id="project-ops-modal-title" className="text-xl font-extrabold text-gray-900">{currentActiveProject.name}</h2>
                       <span className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded-full ${
                         currentActiveProject.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' :
                         currentActiveProject.status === 'IN PROGRESS' ? 'bg-indigo-100 text-indigo-800' :
@@ -1127,41 +1237,49 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
 
                 {/* Quick Linkage Action Buttons */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 my-4">
-                  <button
-                    onClick={() => {
-                      const cId = currentActiveProject.clientId;
-                      setActiveProject(null);
-                      onNavigate('clients', cId);
-                    }}
-                    className="py-2 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Users size={13} /> Client 360°
-                  </button>
-                  <button
-                    onClick={() => {
-                      const pId = currentActiveProject.id;
-                      setActiveProject(null);
-                      onNavigate('tasks', pId);
-                    }}
-                    className="py-2 px-2 bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <CheckSquare size={13} /> Sprints Hub
-                  </button>
-                  <button
-                    onClick={() => {
-                      setActiveProject(null);
-                      onNavigate('finance', 'new');
-                    }}
-                    className="py-2 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <IndianRupee size={13} /> Issue Invoice
-                  </button>
-                  <button
-                    onClick={() => onNavigate('calendar', 'new')}
-                    className="py-2 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Calendar size={13} /> Review Call
-                  </button>
+                  {hasPermission('clients') && (
+                    <button
+                      onClick={() => {
+                        const cId = currentActiveProject.clientId;
+                        setActiveProject(null);
+                        onNavigate('clients', cId);
+                      }}
+                      className="py-2 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Users size={13} /> Client 360°
+                    </button>
+                  )}
+                  {hasPermission('tasks') && (
+                    <button
+                      onClick={() => {
+                        const pId = currentActiveProject.id;
+                        setActiveProject(null);
+                        onNavigate('tasks', pId);
+                      }}
+                      className="py-2 px-2 bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <CheckSquare size={13} /> Sprints Hub
+                    </button>
+                  )}
+                  {canPerformAction('finance', 'create') && (
+                    <button
+                      onClick={() => {
+                        setActiveProject(null);
+                        onNavigate('finance', 'new');
+                      }}
+                      className="py-2 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <IndianRupee size={13} /> Issue Invoice
+                    </button>
+                  )}
+                  {canPerformAction('calendar', 'create') && (
+                    <button
+                      onClick={() => onNavigate('calendar', 'new')}
+                      className="py-2 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Calendar size={13} /> Review Call
+                    </button>
+                  )}
                   <button
                     onClick={() => setPortalShareProject(currentActiveProject)}
                     className="py-2 px-2 bg-[#CCFF00]/25 hover:bg-[#CCFF00]/50 text-black font-extrabold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors border border-[#CCFF00]/60 col-span-2 sm:col-span-1 shadow-2xs"
@@ -1197,6 +1315,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                     { key: 'milestones', label: `Milestones (${currentActiveProject.milestones?.length || 0})` },
                     { key: 'tasks', label: `Sprint Tasks (${projectTasks.length})` },
                     { key: 'issues', label: `Issues & Feedback (${issues.filter(i => i.projectId === currentActiveProject.id).length})` },
+                    { key: 'documents', label: `Documents (${projectDocs.length})` },
                     { key: 'team', label: 'Team & Resources' }
                   ].map(tab => (
                     <button
@@ -1233,7 +1352,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                         </div>
                       </div>
 
-                      {/* Progress Slider */}
+                      {/* Progress Slider (debounced/committed on pointer/keyboard release) */}
                       <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 flex items-center justify-between">
                         <div>
                           <span className="font-bold text-gray-900 block text-xs">Delivery Velocity</span>
@@ -1242,16 +1361,24 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                         <div className="flex items-center gap-3">
                           <input
                             type="range"
+                            aria-label="Project delivery progress percentage"
                             min="0"
                             max="100"
-                            value={currentActiveProject.progress}
-                            onChange={(e) => {
-                              const newProg = Number(e.target.value);
-                              updateProjectStatus(currentActiveProject.id, currentActiveProject.status, newProg);
+                            value={sliderProgress || currentActiveProject.progress}
+                            onChange={(e) => setSliderProgress(Number(e.target.value))}
+                            onPointerUp={(e) => {
+                              const finalVal = Number((e.target as HTMLInputElement).value);
+                              setSliderProgress(0);
+                              updateProjectStatus(currentActiveProject.id, currentActiveProject.status, finalVal);
+                            }}
+                            onKeyUp={(e) => {
+                              const finalVal = Number((e.target as HTMLInputElement).value);
+                              setSliderProgress(0);
+                              updateProjectStatus(currentActiveProject.id, currentActiveProject.status, finalVal);
                             }}
                             className="w-28 accent-[#CCFF00]"
                           />
-                          <span className="font-extrabold text-gray-900 text-sm">{currentActiveProject.progress}%</span>
+                          <span className="font-extrabold text-gray-900 text-sm tabular-nums">{sliderProgress || currentActiveProject.progress}%</span>
                         </div>
                       </div>
 
@@ -1330,26 +1457,26 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                                 <div className="text-[10px] text-gray-400">Due: {m.dueDate} • Value: ₹{m.amount.toLocaleString('en-IN')}</div>
                               </div>
                               <div className="flex items-center gap-2">
-                                <select
-                                  value={m.status}
-                                  onChange={(e) => {
-                                    updateMilestone(currentActiveProject.id, m.id, {
-                                      status: e.target.value as any,
-                                      progress: e.target.value === 'Completed' ? 100 : (e.target.value === 'In Progress' ? 50 : 0)
-                                    });
-                                  }}
-                                  className="text-[10px] font-bold px-2 py-1 rounded-lg bg-white border border-gray-200 outline-none cursor-pointer"
-                                >
-                                  <option value="Pending">Pending</option>
-                                  <option value="In Progress">In Progress</option>
-                                  <option value="Completed">Completed</option>
-                                </select>
+                                <div className="w-32 shrink-0">
+                                  <CustomSelect
+                                    ariaLabel={`Status for ${m.title}`}
+                                    value={m.status}
+                                    onChange={(val) => {
+                                      updateMilestone(currentActiveProject.id, m.id, {
+                                        status: val as any,
+                                        progress: val === 'Completed' ? 100 : (val === 'In Progress' ? 50 : 0)
+                                      });
+                                    }}
+                                    buttonClassName="py-1 px-2 text-[10px] bg-white"
+                                    options={['Pending', 'In Progress', 'Completed']}
+                                  />
+                                </div>
                                 {m.isBilled ? (
                                   <span className="px-2 py-1 bg-emerald-50 text-emerald-700 text-[10px] font-extrabold rounded-lg flex items-center gap-1 border border-emerald-200" title={`Invoiced via ${m.invoiceId || 'Finance'}`}>
                                     <CheckCircle2 size={11} /> Invoiced
                                   </span>
                                 ) : (
-                                  m.status === 'Completed' && (
+                                  m.status === 'Completed' && canPerformAction('finance', 'create') && (
                                     <div className="flex items-center gap-1">
                                       <button
                                         onClick={() => {
@@ -1375,6 +1502,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                                       </button>
                                     </div>
                                   )
+                                )}
+                                {canPerformAction('projects', 'edit') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingMilestone(m)}
+                                    className="p-1 text-gray-400 hover:text-black rounded cursor-pointer"
+                                    title="Edit Milestone"
+                                  >
+                                    <Edit3 size={13} />
+                                  </button>
                                 )}
                                 <button
                                   onClick={() => deleteMilestone(currentActiveProject.id, m.id)}
@@ -1588,18 +1725,20 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                                     </span>
                                   </div>
 
-                                  <div className="flex items-center gap-1 text-xs">
-                                    <select
+                                  <div className="w-32 shrink-0 text-xs">
+                                    <CustomSelect
+                                      ariaLabel={`Status for issue ${issue.ticketNumber}`}
                                       value={issue.status}
-                                      onChange={(e) => updateIssueStatus(issue.id, e.target.value as any)}
-                                      className="bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer"
-                                    >
-                                      <option value="REPORTED">Reported</option>
-                                      <option value="IN REVIEW">In Review</option>
-                                      <option value="IN PROGRESS">In Progress</option>
-                                      <option value="RESOLVED">Resolved</option>
-                                      <option value="CLOSED">Closed</option>
-                                    </select>
+                                      onChange={(val) => updateIssueStatus(issue.id, val as any)}
+                                      buttonClassName="py-1 px-2 text-[11px] bg-gray-50"
+                                      options={[
+                                        { value: 'REPORTED', label: 'Reported' },
+                                        { value: 'IN REVIEW', label: 'In Review' },
+                                        { value: 'IN PROGRESS', label: 'In Progress' },
+                                        { value: 'RESOLVED', label: 'Resolved' },
+                                        { value: 'CLOSED', label: 'Closed' }
+                                      ]}
+                                    />
                                   </div>
                                 </div>
 
@@ -1650,39 +1789,115 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                       </div>
                     );
                   })()}
+
+                  {/* Tab 6: Project Documents */}
+                  {activeDrawerTab === 'documents' && (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="font-bold text-gray-800 block">Project & Client Files ({projectDocs.length})</span>
+                          <span className="text-[11px] text-gray-400">SOPs, contracts, wireframes & deliverables linked to this project</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveProject(null);
+                            onNavigate('documents');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-black hover:bg-gray-800 text-white font-bold text-xs flex items-center gap-1 cursor-pointer"
+                        >
+                          <FileText size={13} className="text-[#CCFF00]" /> Documents Hub
+                        </button>
+                      </div>
+
+                      {projectDocs.length === 0 ? (
+                        <div className="py-10 text-center text-gray-400 border border-dashed border-gray-200 rounded-2xl">
+                          <FileText size={28} className="mx-auto mb-2 text-gray-300" />
+                          <p className="text-xs font-bold text-gray-600">No files linked to this project yet</p>
+                          <p className="text-[11px] text-gray-400 mt-0.5">Upload files in the Documents Hub and tag this project.</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {projectDocs.map(doc => (
+                            <div
+                              key={doc.id}
+                              className="p-3.5 bg-gray-50 border border-gray-200/80 rounded-2xl flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded-md bg-white border border-gray-200 text-[10px] font-bold text-gray-700">
+                                    {doc.docType}
+                                  </span>
+                                  <p className="font-bold text-xs text-gray-900 truncate">{doc.title}</p>
+                                </div>
+                                <div className="text-[10px] text-gray-400 mt-1 flex items-center gap-2">
+                                  <span>{doc.docType || 'File'}</span>
+                                  {doc.fileSize && <span>• {doc.fileSize}</span>}
+                                  {doc.createdAt && <span>• {new Date(doc.createdAt).toLocaleDateString()}</span>}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveProject(null);
+                                  onNavigate('documents', doc.id);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-white border border-gray-200 hover:bg-gray-100 text-xs font-bold text-gray-800 flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <ExternalLink size={12} /> Open
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
               {/* Modal Sticky Footer */}
               <div className="p-4 px-6 border-t border-gray-100 bg-gray-50/90 flex items-center justify-between shrink-0">
+                {canPerformAction('projects', 'delete') ? (
+                  <button
+                    type="button"
+                    onClick={() => setProjectToDelete(currentActiveProject)}
+                    className="text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Trash2 size={14} /> Delete Project
+                  </button>
+                ) : <span />}
                 <button
-                  onClick={() => setProjectToDelete(currentActiveProject)}
-                  className="text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <Trash2 size={14} /> Delete Project
-                </button>
-                <button
+                  type="button"
                   onClick={() => setActiveProject(null)}
                   className="px-5 py-2.5 bg-black hover:bg-gray-800 text-white font-bold text-xs rounded-xl cursor-pointer transition-colors"
                 >
                   Close Hub
                 </button>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+          </motion.div>
+        </NativeModal>
+      )}
 
       {/* Add Project Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={isAddModalOpen}
+          onClose={() => setIsAddModalOpen(false)}
+          titleId="add-project-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Initiate New Project</h3>
-              <button onClick={() => setIsAddModalOpen(false)} className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer">
+              <h3 id="add-project-modal-title" className="font-extrabold text-lg text-gray-900">Initiate New Project</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsAddModalOpen(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -1700,39 +1915,32 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Client Account *</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Client Account"
                     value={newProject.clientId}
-                    onChange={(e) => {
-                      const c = clients.find(cl => cl.id === e.target.value);
-                      setNewProject({ ...newProject, clientId: e.target.value, clientName: c ? c.company : '' });
+                    onChange={(val) => {
+                      const c = clients.find(cl => cl.id === val);
+                      setNewProject({ ...newProject, clientId: val, clientName: c ? c.company : '' });
                     }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {clients.map(c => (
-                      <option key={c.id} value={c.id}>{c.company}</option>
-                    ))}
-                  </select>
+                    options={clients.map(c => ({ value: c.id, label: c.company }))}
+                  />
                 </div>
 
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Service Type</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Service Type"
                     value={newProject.serviceType}
-                    onChange={(e) => setNewProject({ ...newProject, serviceType: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Custom AI Agent">Custom AI Agent</option>
-                    <option value="Workflow Automation">Workflow Automation</option>
-                    <option value="Full-stack Platform">Full-stack Platform</option>
-                    <option value="Internal Tools">Internal Tools</option>
-                  </select>
+                    onChange={(val) => setNewProject({ ...newProject, serviceType: val })}
+                    options={['Custom AI Agent', 'Workflow Automation', 'Full-stack Platform', 'Internal Tools']}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Project Value (₹)</label>
                   <input
@@ -1744,45 +1952,37 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Target Due Date</label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Target Due Date"
                     value={newProject.dueDate}
-                    onChange={(e) => setNewProject({ ...newProject, dueDate: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                    onChange={(val) => setNewProject({ ...newProject, dueDate: val })}
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Project Manager</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Project Manager"
                     value={newProject.projectManager}
-                    onChange={(e) => setNewProject({ ...newProject, projectManager: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicManagers.map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewProject({ ...newProject, projectManager: val })}
+                    options={dynamicManagers}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Priority</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Project Priority"
                     value={newProject.priority}
-                    onChange={(e) => setNewProject({ ...newProject, priority: e.target.value as any })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Urgent">Urgent</option>
-                    <option value="High">High</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Low">Low</option>
-                  </select>
+                    onChange={(val) => setNewProject({ ...newProject, priority: val as any })}
+                    options={['Urgent', 'High', 'Medium', 'Low']}
+                  />
                 </div>
               </div>
 
               <div>
-                <label className="block font-bold text-gray-700 mb-1">Description & Objectives</label>
+                <label className="block font-bold text-gray-700 mb-1">Description &amp; Objectives</label>
                 <textarea
                   rows={3}
                   value={newProject.description}
@@ -1809,20 +2009,30 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Edit Project Modal */}
       {editingProject && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(editingProject)}
+          onClose={() => setEditingProject(null)}
+          titleId="edit-project-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Edit Project Details</h3>
-              <button onClick={() => setEditingProject(null)} className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer">
+              <h3 id="edit-project-modal-title" className="font-extrabold text-lg text-gray-900">Edit Project Details</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setEditingProject(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -1839,7 +2049,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Service Type</label>
                   <input
@@ -1851,19 +2061,37 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Project Manager</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Project Manager"
                     value={editingProject.projectManager}
-                    onChange={(e) => setEditingProject({ ...editingProject, projectManager: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicManagers.map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setEditingProject({ ...editingProject, projectManager: val })}
+                    options={dynamicManagers}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Workflow Stage</label>
+                  <CustomSelect
+                    ariaLabel="Workflow Stage"
+                    value={editingProject.status}
+                    onChange={(val) => setEditingProject({ ...editingProject, status: val as ProjectStatus })}
+                    options={WORKFLOW_STAGES}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Priority</label>
+                  <CustomSelect
+                    ariaLabel="Priority"
+                    value={editingProject.priority}
+                    onChange={(val) => setEditingProject({ ...editingProject, priority: val as Priority })}
+                    options={['Urgent', 'High', 'Medium', 'Low']}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Project Value (₹)</label>
                   <input
@@ -1875,11 +2103,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Target Due Date</label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Target Due Date"
                     value={editingProject.dueDate}
-                    onChange={(e) => setEditingProject({ ...editingProject, dueDate: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                    onChange={(val) => setEditingProject({ ...editingProject, dueDate: val })}
                   />
                 </div>
               </div>
@@ -1911,12 +2138,17 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Delete Project Confirmation */}
       {projectToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(projectToDelete)}
+          onClose={() => setProjectToDelete(null)}
+          titleId="delete-project-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -1925,19 +2157,21 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
-            <h3 className="font-extrabold text-base text-gray-900 mb-1">Delete Project?</h3>
+            <h3 id="delete-project-modal-title" className="font-extrabold text-base text-gray-900 mb-1">Delete Project?</h3>
             <p className="text-xs text-gray-500 mb-5">
               Are you sure you want to delete <strong>{projectToDelete.name}</strong> and all linked sprint milestones?
             </p>
 
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setProjectToDelete(null)}
                 className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDelete}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer"
               >
@@ -1945,175 +2179,335 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ store, onNavigate, i
               </button>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Share Client Issue Portal Modal */}
-      <AnimatePresence>
-        {portalShareProject && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-lg w-full shadow-2xl border border-gray-100 space-y-5"
-            >
-              <div className="flex items-start justify-between pb-4 border-b border-gray-100">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#CCFF00]/30 text-black border border-[#CCFF00]">
-                      Client Issue Portal
-                    </span>
-                    {isProjectOnboarded(portalShareProject.id).onboarded ? (
-                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                        ✨ Onboarded
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                        Deposit/Agreement Pending
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="font-black text-lg text-gray-900">{portalShareProject.name}</h3>
-                  <p className="text-xs text-gray-500">Client: <strong>{portalShareProject.clientName}</strong></p>
-                </div>
-
-                <button
-                  onClick={() => { setPortalShareProject(null); setCopiedPortalUrl(false); }}
-                  className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              {/* Onboarding Overview */}
-              {(() => {
-                const ob = isProjectOnboarded(portalShareProject.id);
-                return (
-                  <div className="bg-gray-50 p-3.5 rounded-2xl border border-gray-100 text-xs space-y-1.5">
-                    <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider block">Onboarding Readiness</span>
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-gray-500">Agreement:</span>
-                        <strong className={ob.hasAgreement ? 'text-emerald-700' : 'text-amber-700'}>
-                          {ob.hasAgreement ? 'Signed ✅' : `${ob.agreementStatus || 'Pending'} ⚠️`}
-                        </strong>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-gray-500">Deposit Paid:</span>
-                        <strong className={ob.hasPayment ? 'text-emerald-700' : 'text-amber-700'}>
-                          ₹{(portalShareProject.receivedAmount || 0).toLocaleString('en-IN')} {ob.hasPayment ? '✅' : '⚠️'}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Portal URL Box */}
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-gray-700">Client Magic Link (No Login Needed)</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={getProjectPortalUrl(portalShareProject)}
-                    className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2.5 text-xs text-gray-700 font-mono focus:outline-none"
-                  />
-                  <button
-                    onClick={() => {
-                      const url = getProjectPortalUrl(portalShareProject);
-                      navigator.clipboard.writeText(url);
-                      setCopiedPortalUrl(true);
-                      toast.success('Link Copied 📋', 'Client Issue Upload portal link copied to clipboard.');
-                      setTimeout(() => setCopiedPortalUrl(false), 2500);
-                    }}
-                    className={`px-4 py-2.5 rounded-xl font-extrabold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
-                      copiedPortalUrl
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-black text-white hover:bg-gray-800'
-                    }`}
-                  >
-                    {copiedPortalUrl ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedPortalUrl ? 'Copied!' : 'Copy Link'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Instant Sharing Actions */}
-              <div className="space-y-2">
-                <span className="text-[10px] font-bold uppercase text-gray-400 tracking-wider block">One-Click Sharing</span>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <a
-                    href={`https://wa.me/?text=${encodeURIComponent(
-                      `Hi ${portalShareProject.clientName}, here is your direct Project Issue & Feedback Portal link for "${portalShareProject.name}":\n\n${getProjectPortalUrl(portalShareProject)}\n\nYou can upload bugs, revision requests, and screenshots anytime without needing to log in. Our team is alerted immediately.`
-                    )}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-emerald-200"
-                  >
-                    <MessageSquare size={14} /> Share via WhatsApp
-                  </a>
-
-                  <button
-                    onClick={() => {
-                      const url = getProjectPortalUrl(portalShareProject);
-                      window.open(url, '_blank');
-                    }}
-                    className="py-2.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-indigo-200"
-                  >
-                    <ExternalLink size={14} /> Preview Portal
-                  </button>
-                </div>
-              </div>
-
-              {/* Security & Link Rotation */}
-              <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
-                <button
-                  onClick={() => {
-                    if (confirm('Regenerate secret portal token? The previous link will stop working.')) {
-                      regenerateProjectPortalToken(portalShareProject.id);
-                    }
-                  }}
-                  className="text-gray-500 hover:text-black font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw size={12} /> Rotate Link
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <span>Portal Active:</span>
-                  <input
-                    type="checkbox"
-                    checked={portalShareProject.portalEnabled !== false}
-                    onChange={(e) => toggleProjectPortal(portalShareProject.id, e.target.checked)}
-                    className="accent-[#CCFF00] cursor-pointer"
-                  />
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Screenshot Lightbox */}
-      <AnimatePresence>
-        {activeScreenshot && (
-          <div
-            onClick={() => setActiveScreenshot(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 backdrop-blur-md cursor-pointer"
+      {(() => {
+        const livePortalProj = portalShareProject
+          ? (projects.find(p => p.id === portalShareProject.id) || portalShareProject)
+          : null;
+        if (!livePortalProj) return null;
+        const ob = isProjectOnboarded(livePortalProj.id);
+        return (
+        <NativeModal
+          isOpen={Boolean(livePortalProj)}
+          onClose={() => { setPortalShareProject(null); setCopiedPortalUrl(false); }}
+          titleId="portal-share-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-white rounded-3xl p-6 sm:p-8 max-w-lg w-full max-h-[90dvh] overflow-y-auto crm-scrollbar shadow-2xl border border-gray-100 space-y-5"
           >
-            <div className="relative max-w-4xl max-h-[85vh] rounded-2xl overflow-hidden border border-white/20">
-              <img src={activeScreenshot} alt="Preview" className="w-full h-full object-contain" />
+            <div className="flex items-start justify-between pb-4 border-b border-gray-100">
+              <div>
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#CCFF00]/30 text-black border border-[#CCFF00]">
+                    Client Issue Portal
+                  </span>
+                  {ob.onboarded ? (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                      ✨ Onboarded
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                      Deposit/Agreement Pending
+                    </span>
+                  )}
+                </div>
+                <h3 id="portal-share-modal-title" className="font-black text-lg text-gray-900">{livePortalProj.name}</h3>
+                <p className="text-xs text-gray-500">Client: <strong>{livePortalProj.clientName}</strong></p>
+              </div>
+
               <button
-                onClick={() => setActiveScreenshot(null)}
-                className="absolute top-3 right-3 p-2 rounded-full bg-black/80 text-white hover:text-rose-400 transition-colors cursor-pointer"
+                type="button"
+                aria-label="Close portal share modal"
+                onClick={() => { setPortalShareProject(null); setCopiedPortalUrl(false); }}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
+
+            {/* Onboarding Overview */}
+            <div className="bg-gray-50 p-3.5 rounded-2xl border border-gray-100 text-xs space-y-1.5">
+              <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider block">Onboarding Readiness</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-gray-500">Agreement:</span>
+                  <strong className={ob.hasAgreement ? 'text-emerald-700' : 'text-amber-700'}>
+                    {ob.hasAgreement ? 'Signed ✅' : `${ob.agreementStatus || 'Pending'} ⚠️`}
+                  </strong>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-gray-500">Deposit Paid:</span>
+                  <strong className={ob.hasPayment ? 'text-emerald-700' : 'text-amber-700'}>
+                    ₹{(livePortalProj.receivedAmount || 0).toLocaleString('en-IN')} {ob.hasPayment ? '✅' : '⚠️'}
+                  </strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Portal URL Box */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-gray-700">Client Magic Link (No Login Needed)</label>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={getProjectPortalUrl(livePortalProj)}
+                  className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2.5 text-xs text-gray-700 font-mono focus:outline-none min-w-0"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = getProjectPortalUrl(livePortalProj);
+                    navigator.clipboard.writeText(url).catch(() => {});
+                    setCopiedPortalUrl(true);
+                    toast.success('Link Copied 📋', 'Client Issue Upload portal link copied to clipboard.');
+                    setTimeout(() => setCopiedPortalUrl(false), 2500);
+                  }}
+                  className={`px-4 py-2.5 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+                    copiedPortalUrl
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-black text-white hover:bg-gray-800'
+                  }`}
+                >
+                  {copiedPortalUrl ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedPortalUrl ? 'Copied!' : 'Copy Link'}
+                </button>
+              </div>
+            </div>
+
+            {/* Instant Sharing Actions */}
+            <div className="space-y-2">
+              <span className="text-[10px] font-bold uppercase text-gray-400 tracking-wider block">One-Click Sharing</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    `Hi ${livePortalProj.clientName}, here is your direct Project Issue & Feedback Portal link for "${livePortalProj.name}":\n\n${getProjectPortalUrl(livePortalProj)}\n\nYou can upload bugs, revision requests, and screenshots anytime without needing to log in. Our team is alerted immediately.`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-emerald-200"
+                >
+                  <MessageSquare size={14} /> Share via WhatsApp
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = getProjectPortalUrl(livePortalProj);
+                    window.open(url, '_blank');
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer border border-indigo-200"
+                >
+                  <ExternalLink size={14} /> Preview Portal
+                </button>
+              </div>
+            </div>
+
+            {/* Security & Link Rotation */}
+            <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
+              <button
+                type="button"
+                onClick={() => setProjectTokenToRegen(livePortalProj)}
+                className="text-gray-500 hover:text-black font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw size={12} /> Rotate Link
+              </button>
+
+              <div className="flex items-center gap-2">
+                <label htmlFor="project-portal-active-toggle" className="cursor-pointer">Portal Active:</label>
+                <input
+                  id="project-portal-active-toggle"
+                  type="checkbox"
+                  checked={livePortalProj.portalEnabled !== false}
+                  onChange={(e) => toggleProjectPortal(livePortalProj.id, e.target.checked)}
+                  className="accent-[#CCFF00] cursor-pointer"
+                />
+              </div>
+            </div>
+          </motion.div>
+        </NativeModal>
+        );
+      })()}
+
+      {/* Rotate Secret Portal Token ConfirmDialog */}
+      <ConfirmDialog
+        isOpen={Boolean(projectTokenToRegen)}
+        onClose={() => setProjectTokenToRegen(null)}
+        onConfirm={() => {
+          if (projectTokenToRegen) {
+            regenerateProjectPortalToken(projectTokenToRegen.id);
+            toast.info('Token Rotated', 'Generated a new secret magic link. The old URL is now invalid.');
+            setProjectTokenToRegen(null);
+          }
+        }}
+        tone="warning"
+        title="Regenerate Secret Portal Token?"
+        description="The previous client portal link will stop working immediately. Any bookmarked links will need to be updated."
+        confirmLabel="Rotate Magic Link"
+      />
+
+      {/* Screenshot Lightbox */}
+      {activeScreenshot && (
+        <NativeModal
+          isOpen={Boolean(activeScreenshot)}
+          onClose={() => setActiveScreenshot(null)}
+          ariaLabel="Screenshot preview"
+          backdropClassName="backdrop:bg-black/90 backdrop:backdrop-blur-md"
+        >
+          <div className="relative max-w-4xl max-h-[85dvh] rounded-2xl overflow-hidden border border-white/20 bg-black">
+            <img src={activeScreenshot} alt="Preview" className="w-full h-full max-h-[82dvh] object-contain" />
+            <button
+              type="button"
+              aria-label="Close screenshot preview"
+              onClick={() => setActiveScreenshot(null)}
+              className="absolute top-3 right-3 p-2 rounded-full bg-black/80 text-white hover:text-rose-400 transition-colors cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </NativeModal>
+      )}
+
+      <BatchActionBar
+        selectedCount={selectedProjectIds.length}
+        entityLabel="project(s)"
+        busy={batchBusy}
+        statusOptions={canPerformAction('projects', 'edit') ? [
+          { label: 'In Progress', value: 'IN PROGRESS' },
+          { label: 'Testing', value: 'TESTING' },
+          { label: 'Client Review', value: 'CLIENT REVIEW' },
+          { label: 'Completed', value: 'COMPLETED' }
+        ] : undefined}
+        onApplyStatus={async (st) => {
+          setBatchBusy(true);
+          await batchMutateRecords('projects', selectedProjectIds, 'update', { status: st });
+          setSelectedProjectIds([]);
+          setBatchBusy(false);
+        }}
+        onDeleteSelected={canPerformAction('projects', 'delete') ? async () => {
+          setBatchBusy(true);
+          await batchMutateRecords('projects', selectedProjectIds, 'delete');
+          setSelectedProjectIds([]);
+          setBatchBusy(false);
+        } : undefined}
+        onClearSelection={() => setSelectedProjectIds([])}
+      />
+
+      {/* Edit Milestone Modal */}
+      <NativeModal
+        isOpen={Boolean(editingMilestone)}
+        onClose={() => setEditingMilestone(null)}
+        titleId="edit-milestone-modal-title"
+        backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      >
+        {editingMilestone && (
+          <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-gray-100">
+            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+              <h3 id="edit-milestone-modal-title" className="font-extrabold text-lg text-gray-900">Edit Milestone</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setEditingMilestone(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateMilestone(editingMilestone.projectId, editingMilestone.id, {
+                  title: editingMilestone.title,
+                  description: editingMilestone.description,
+                  amount: Number(editingMilestone.amount) || 0,
+                  dueDate: editingMilestone.dueDate,
+                  status: editingMilestone.status,
+                  progress: Number(editingMilestone.progress) || 0
+                });
+                setEditingMilestone(null);
+                toast.success('Milestone Updated', `${editingMilestone.title} saved.`);
+              }}
+              className="space-y-4 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Milestone Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={editingMilestone.title}
+                  onChange={(e) => setEditingMilestone({ ...editingMilestone, title: e.target.value })}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Amount (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editingMilestone.amount}
+                    onChange={(e) => setEditingMilestone({ ...editingMilestone, amount: Number(e.target.value) })}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Due Date</label>
+                  <CustomDatePicker
+                    ariaLabel="Milestone Due Date"
+                    value={editingMilestone.dueDate}
+                    onChange={(val) => setEditingMilestone({ ...editingMilestone, dueDate: val })}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Status</label>
+                  <CustomSelect
+                    ariaLabel="Milestone Status"
+                    value={editingMilestone.status}
+                    onChange={(val) => setEditingMilestone({ ...editingMilestone, status: val as ProjectMilestone['status'] })}
+                    options={[
+                      { value: 'Pending', label: 'Pending' },
+                      { value: 'In Progress', label: 'In Progress' },
+                      { value: 'Completed', label: 'Completed' }
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Progress ({editingMilestone.progress}%)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={editingMilestone.progress}
+                    onChange={(e) => setEditingMilestone({ ...editingMilestone, progress: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Description / Acceptance Notes</label>
+                <textarea
+                  rows={2}
+                  value={editingMilestone.description || ''}
+                  onChange={(e) => setEditingMilestone({ ...editingMilestone, description: e.target.value })}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                />
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setEditingMilestone(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 cursor-pointer">Cancel</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white font-bold shadow-md cursor-pointer">Save Milestone</button>
+              </div>
+            </form>
           </div>
         )}
-      </AnimatePresence>
+      </NativeModal>
     </div>
   );
 };

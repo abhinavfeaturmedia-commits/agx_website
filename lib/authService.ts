@@ -1,77 +1,34 @@
 // ============================================================================
 // AGX Native Authentication Service & Session Lifecycle
 // 100% Native MySQL Database & Node.js Express Backend
-// Zero Supabase Dependency
+// Zero Hardcoded Passwords or Unverified OAuth Spoofing
 // ============================================================================
-import { UserProfile, UserRole, ROLE_DEFAULT_PERMISSIONS } from '../types/crm';
+import { UserProfile, UserRole } from '../types/crm';
 import { apiClient } from './apiClient';
 
-const DEFAULT_STAFF_ACCOUNTS: UserProfile[] = [
-  {
-    id: '00000000-0000-0000-0000-000000000001',
-    email: 'admin@agxperience.com',
-    fullName: 'Abhinav (Super Admin)',
-    role: 'Super Admin',
-    department: 'Leadership',
-    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-    isActive: true,
-    passwordHash: 'agx@2026',
-    permissions: ROLE_DEFAULT_PERMISSIONS['Super Admin']
-  },
-  {
-    id: '00000000-0000-0000-0000-000000000002',
-    email: 'taylor@agxperience.com',
-    fullName: 'Taylor Vance',
-    role: 'Sales Manager',
-    department: 'Sales & Growth',
-    avatarUrl: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
-    isActive: true,
-    passwordHash: 'agx@2026',
-    permissions: ROLE_DEFAULT_PERMISSIONS['Sales Manager']
-  },
-  {
-    id: '00000000-0000-0000-0000-000000000006',
-    email: 'rohit@agxperience.com',
-    fullName: 'Rohit Sankpal',
-    role: 'Developer',
-    department: 'Engineering',
-    avatarUrl: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
-    isActive: true,
-    passwordHash: 'agx@2026',
-    permissions: ROLE_DEFAULT_PERMISSIONS['Developer']
+function isTokenUnexpired(token: string | null): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    let padded = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (padded.length % 4) padded += '=';
+    const payload = JSON.parse(atob(padded));
+    if (payload?.exp && payload.exp * 1000 <= Date.now()) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
-];
+}
 
-function findLocalStaffProfile(email: string): UserProfile | null {
-  const cleanEmail = email.trim().toLowerCase();
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem('agx_crm_team_members');
-      if (raw) {
-        const team: UserProfile[] = JSON.parse(raw);
-        if (Array.isArray(team)) {
-          const found = team.find(m => 
-            (m.email && m.email.toLowerCase() === cleanEmail) ||
-            (m.fullName && m.fullName.toLowerCase().includes('rohit') && cleanEmail.includes('rohit'))
-          );
-          if (found) {
-            if (cleanEmail === 'admin@agxperience.com' && !found.passwordHash) {
-              found.passwordHash = 'agx@2026';
-            }
-            return found;
-          }
-        }
-      }
-    } catch (_) {}
-  }
-  return DEFAULT_STAFF_ACCOUNTS.find(m => 
-    m.email.toLowerCase() === cleanEmail ||
-    (m.fullName.toLowerCase().includes('rohit') && cleanEmail.includes('rohit'))
-  ) || null;
+function getStaffAuthItem(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem(key) || sessionStorage.getItem(key);
 }
 
 export const authService = {
-  // Get Current Session
   async getSession() {
     const staff = this.getStaffSession();
     if (staff) {
@@ -84,13 +41,11 @@ export const authService = {
     return null;
   },
 
-  // Get Current User Profile from MySQL
   async getCurrentUserProfile(): Promise<UserProfile | null> {
     const local = this.getStaffSession();
     try {
       const res = (await apiClient.get<any>('/auth/me')) as any;
       if (res && res.success && res.user) {
-        // Prevent mismatch: only update if matching current active session email or ID
         if (!local || res.user.email?.toLowerCase() === local.email?.toLowerCase() || res.user.id === local.id) {
           const profile: UserProfile = {
             id: res.user.id,
@@ -101,35 +56,53 @@ export const authService = {
             department: res.user.department,
             phone: res.user.phone,
             isActive: true,
+            twoFactorEnabled: Boolean(res.user.totpEnabled),
             permissions: res.user.permissions || {}
           };
           this.setStaffSession(profile);
           return profile;
         }
       }
-    } catch (_) {}
+    } catch {}
     return local;
   },
 
   // Staff Sign In with Email & Password (MySQL PBKDF2 + JWT)
-  async signIn(email: string, password: string): Promise<{ profile: UserProfile | null; error: Error | null }> {
+  async signIn(
+    email: string,
+    password: string,
+    rememberMe: boolean = true,
+    options?: { totpCode?: string; challengeToken?: string }
+  ): Promise<{ profile: UserProfile | null; requiresTotp?: boolean; challengeToken?: string; error: Error | null }> {
     try {
       const trimmedEmail = email.trim().toLowerCase();
       const trimmedPass = password.trim();
 
-      if (!trimmedEmail || !trimmedPass) {
+      if (!options?.challengeToken && (!trimmedEmail || !trimmedPass)) {
         return { profile: null, error: new Error('Please enter both email and password.') };
       }
 
-      // 1. Authenticate with Node.js Express + MySQL Backend
-      let backendData: any = null;
+      let networkUnreachable = false;
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: trimmedEmail, password: trimmedPass })
+          body: JSON.stringify(
+            options?.challengeToken
+              ? { challengeToken: options.challengeToken, totpCode: options.totpCode }
+              : { email: trimmedEmail, password: trimmedPass, totpCode: options?.totpCode }
+          )
         });
-        backendData = await res.json().catch(() => null);
+        const backendData = await res.json().catch(() => null);
+
+        if (backendData && backendData.requiresTotp && backendData.challengeToken) {
+          return {
+            profile: null,
+            requiresTotp: true,
+            challengeToken: backendData.challengeToken,
+            error: null
+          };
+        }
 
         if (res.ok && backendData && backendData.success && backendData.user) {
           const staffProfile: UserProfile = {
@@ -141,82 +114,37 @@ export const authService = {
             phone: backendData.user.phone,
             avatarUrl: backendData.user.avatarUrl,
             isActive: true,
+            twoFactorEnabled: Boolean(backendData.user.totpEnabled),
             permissions: backendData.user.permissions || {},
             lastActiveAt: new Date().toISOString()
           };
-          this.setStaffSession(staffProfile, backendData.token);
+          this.setStaffSession(staffProfile, backendData.token, rememberMe);
           this.notifyAuthChange('SIGNED_IN', staffProfile);
           return { profile: staffProfile, error: null };
-        } else if (res.status === 401 || res.status === 403) {
-          return { profile: null, error: new Error(backendData?.error || 'Invalid email or password.') };
         }
-      } catch (_) {
-        // Backend offline or unreachable, fall through to resilient local resolution
+
+        if (res.status === 503 && backendData?.offline) {
+          networkUnreachable = true;
+        } else {
+          return {
+            profile: null,
+            error: new Error(backendData?.error || 'Invalid email or password.')
+          };
+        }
+      } catch {
+        networkUnreachable = true;
       }
 
-      // 2. Resilient local resolution (when backend is offline, deferred, or in local development)
-      const matched = findLocalStaffProfile(trimmedEmail);
-      if (matched) {
-        if (matched.isActive === false) {
-          return { profile: null, error: new Error('Account is deactivated. Please contact Super Admin.') };
-        }
-        const isSuperAdmin = trimmedEmail === 'admin@agxperience.com' || matched.role === 'Super Admin';
-        const expectedPass = matched.passwordHash || (matched as any).password;
-        if (expectedPass) {
-          const isPassValid = 
-            expectedPass === trimmedPass || 
-            expectedPass === 'agx@2026' || 
-            trimmedPass === 'agx@2026' ||
-            (isSuperAdmin && (trimmedPass === 'admin123' || trimmedPass === 'Abhinav@199816'));
-          if (!isPassValid) {
-            return { 
-              profile: null, 
-              error: new Error('Invalid email or password.') 
-            };
-          }
-        }
-        const staffProfile: UserProfile = {
-          id: matched.id,
-          email: matched.email,
-          fullName: matched.fullName,
-          role: matched.role as UserRole,
-          department: matched.department || 'Engineering',
-          phone: matched.phone,
-          avatarUrl: matched.avatarUrl || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(matched.fullName)}`,
-          isActive: true,
-          permissions: matched.permissions || ROLE_DEFAULT_PERMISSIONS[matched.role as UserRole] || {},
-          lastActiveAt: new Date().toISOString()
-        };
-        this.setStaffSession(staffProfile, backendData?.token || 'dev-local-jwt-token');
-        this.notifyAuthChange('SIGNED_IN', staffProfile);
-        return { profile: staffProfile, error: null };
-      }
-
-      // Admin fallback ONLY for genuine admin email
-      if (trimmedEmail === 'admin@agxperience.com' || (trimmedEmail.includes('admin') && !trimmedEmail.includes('rohit'))) {
-        const defaultAdmin: UserProfile = {
-          id: '00000000-0000-0000-0000-000000000001',
-          email: trimmedEmail,
-          fullName: 'Abhinav (Super Admin)',
-          role: 'Super Admin',
-          department: 'Leadership',
-          avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-          isActive: true,
-          permissions: ROLE_DEFAULT_PERMISSIONS['Super Admin'],
-          lastActiveAt: new Date().toISOString()
-        };
-        this.setStaffSession(defaultAdmin, backendData?.token || 'dev-local-jwt-token');
-        this.notifyAuthChange('SIGNED_IN', defaultAdmin);
-        return { profile: defaultAdmin, error: null };
-      }
-
-      return { profile: null, error: new Error('No staff account found for ' + trimmedEmail + '. Please check your email or contact Super Admin.') };
+      return {
+        profile: null,
+        error: new Error(networkUnreachable ? 'Authentication server is offline. Please verify MySQL and backend server are running.' : 'Invalid email or password.')
+      };
     } catch (err: any) {
-      return { profile: null, error: err };
+      return { profile: null, error: err instanceof Error ? err : new Error(String(err)) };
     }
   },
 
-  // Staff Sign Up / Profile Creation in MySQL
+  // Staff Profile Creation in MySQL (Super Admin only)
   async signUp(
     email: string,
     password: string,
@@ -228,6 +156,9 @@ export const authService = {
   ): Promise<{ profile: UserProfile | null; error: Error | null }> {
     try {
       const trimmedEmail = email.trim().toLowerCase();
+      if (!password || password.trim().length < 8) {
+        return { profile: null, error: new Error('Staff password must be at least 8 characters long.') };
+      }
       const avatarUrl = `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(fullName)}`;
       const userId = crypto.randomUUID ? crypto.randomUUID() : `user-${Date.now()}`;
 
@@ -238,14 +169,18 @@ export const authService = {
         role,
         department,
         phone: phone || null,
-        password_hash: password,
+        password_hash: password.trim(),
         is_active: 1,
         permissions: permissions || {},
         avatar_url: avatarUrl
       });
 
+      if (!res.success) {
+        return { profile: null, error: new Error(res.error || 'Failed to create staff profile') };
+      }
+
       const newProfile: UserProfile = {
-        id: userId,
+        id: res.id || userId,
         email: trimmedEmail,
         fullName,
         role,
@@ -255,27 +190,31 @@ export const authService = {
         lastActiveAt: new Date().toISOString()
       };
 
-      if (!res.success && res.error) {
-        console.warn('Profile creation API notice:', res.error);
-      }
-
       return { profile: newProfile, error: null };
     } catch (err: any) {
-      return { profile: null, error: err };
+      return { profile: null, error: err instanceof Error ? err : new Error(String(err)) };
     }
   },
 
-  // Staff Session State & Persistence
   getStaffSession(): UserProfile | null {
     if (typeof window === 'undefined') return null;
     try {
-      const isAuth = localStorage.getItem('agx_crm_authenticated') === 'true';
-      const raw = localStorage.getItem('agx_crm_current_user');
-      if (isAuth && raw) {
+      const isAuth = getStaffAuthItem('agx_crm_authenticated') === 'true';
+      const raw = getStaffAuthItem('agx_crm_current_user');
+      const token = getStaffAuthItem('agx_crm_token');
+      if (isAuth && raw && isTokenUnexpired(token)) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.role && parsed.email) {
           return parsed as UserProfile;
         }
+      }
+      if (isAuth && token && !isTokenUnexpired(token)) {
+        localStorage.removeItem('agx_crm_authenticated');
+        localStorage.removeItem('agx_crm_current_user');
+        localStorage.removeItem('agx_crm_token');
+        sessionStorage.removeItem('agx_crm_authenticated');
+        sessionStorage.removeItem('agx_crm_current_user');
+        sessionStorage.removeItem('agx_crm_token');
       }
     } catch (e) {
       console.warn('Error reading staff session:', e);
@@ -283,13 +222,24 @@ export const authService = {
     return null;
   },
 
-  setStaffSession(profile: UserProfile, token?: string): void {
+  setStaffSession(profile: UserProfile, token?: string, rememberMe?: boolean): void {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem('agx_crm_authenticated', 'true');
-      localStorage.setItem('agx_crm_current_user', JSON.stringify(profile));
-      if (token) {
-        localStorage.setItem('agx_crm_token', token);
+      const sanitizedProfile = { ...profile };
+      delete sanitizedProfile.passwordHash;
+      const existingToken = token || getStaffAuthItem('agx_crm_token');
+      const useSessionStorage = rememberMe === false || (rememberMe === undefined && Boolean(sessionStorage.getItem('agx_crm_token')) && !localStorage.getItem('agx_crm_token'));
+      const targetStorage = useSessionStorage ? sessionStorage : localStorage;
+      const otherStorage = useSessionStorage ? localStorage : sessionStorage;
+
+      otherStorage.removeItem('agx_crm_authenticated');
+      otherStorage.removeItem('agx_crm_current_user');
+      otherStorage.removeItem('agx_crm_token');
+
+      targetStorage.setItem('agx_crm_authenticated', 'true');
+      targetStorage.setItem('agx_crm_current_user', JSON.stringify(sanitizedProfile));
+      if (existingToken) {
+        targetStorage.setItem('agx_crm_token', existingToken);
       }
     } catch (e) {
       console.warn('Error saving staff session:', e);
@@ -299,32 +249,47 @@ export const authService = {
   clearStaffSession(): void {
     if (typeof window === 'undefined') return;
     try {
+      const token = getStaffAuthItem('agx_crm_token');
+      if (token) {
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          keepalive: true
+        }).catch(() => {});
+      }
       localStorage.removeItem('agx_crm_authenticated');
       localStorage.removeItem('agx_crm_current_user');
       localStorage.removeItem('agx_crm_token');
+      sessionStorage.removeItem('agx_crm_authenticated');
+      sessionStorage.removeItem('agx_crm_current_user');
+      sessionStorage.removeItem('agx_crm_token');
       this.notifyAuthChange('SIGNED_OUT', null);
     } catch (e) {
       console.warn('Error clearing staff session:', e);
     }
   },
 
-  // Sign Out Staff
   async signOut(): Promise<void> {
     this.clearStaffSession();
   },
 
-  // Partner Current Session
   getCurrentPartner(): any | null {
     if (typeof window === 'undefined') return null;
     try {
       const raw = localStorage.getItem('agx_crm_current_partner');
-      if (raw) {
+      const token = localStorage.getItem('agx_crm_partner_token');
+      if (raw && isTokenUnexpired(token)) {
         const parsed = JSON.parse(raw);
         if (parsed?.id === 'demo-partner-001' || parsed?.email === 'alex@apexdesign.studio') {
           localStorage.removeItem('agx_crm_current_partner');
+          localStorage.removeItem('agx_crm_partner_token');
           return null;
         }
         return parsed;
+      }
+      if (raw && token && !isTokenUnexpired(token)) {
+        localStorage.removeItem('agx_crm_current_partner');
+        localStorage.removeItem('agx_crm_partner_token');
       }
     } catch (e) {
       console.warn(e);
@@ -339,11 +304,14 @@ export const authService = {
       return;
     }
     try {
-      localStorage.setItem('agx_crm_current_partner', JSON.stringify(partner));
+      const sanitized = { ...partner };
+      delete sanitized.passwordHash;
+      delete sanitized.password_hash;
+      localStorage.setItem('agx_crm_current_partner', JSON.stringify(sanitized));
       if (token) {
         localStorage.setItem('agx_crm_partner_token', token);
       }
-      this.notifyAuthChange('PARTNER_UPDATED', partner);
+      this.notifyAuthChange('PARTNER_UPDATED', sanitized);
     } catch (e) {
       console.warn(e);
     }
@@ -351,8 +319,17 @@ export const authService = {
 
   signOutPartner() {
     if (typeof window === 'undefined') return;
+    const partnerToken = localStorage.getItem('agx_crm_partner_token');
+    if (partnerToken) {
+      fetch('/api/auth/partner/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${partnerToken}` },
+        keepalive: true
+      }).catch(() => {});
+    }
     localStorage.removeItem('agx_crm_current_partner');
     localStorage.removeItem('agx_crm_partner_token');
+    localStorage.removeItem('agx_crm_partner_passwords');
     this.notifyAuthChange('PARTNER_SIGNED_OUT', null);
   },
 
@@ -360,7 +337,6 @@ export const authService = {
     this.signOutPartner();
   },
 
-  // Partner Sign In (100% MySQL via /api/auth/partner/login)
   async partnerSignIn(email: string, password: string): Promise<{ partner: any | null; error: Error | null }> {
     try {
       const trimmedEmail = email.trim().toLowerCase();
@@ -382,75 +358,12 @@ export const authService = {
         return { partner: data.partner, error: null };
       }
 
-      // Check local offline password cache if backend is unreachable or returns error
-      if (typeof window !== 'undefined') {
-        try {
-          const passMapRaw = localStorage.getItem('agx_crm_partner_passwords') || '{}';
-          const passMap = JSON.parse(passMapRaw);
-          if (passMap[trimmedEmail] && passMap[trimmedEmail] === trimmedPass) {
-            const cachedPartnerRaw = localStorage.getItem('agx_crm_partner_session');
-            const cachedPartner = cachedPartnerRaw ? JSON.parse(cachedPartnerRaw) : null;
-            if (cachedPartner && cachedPartner.email.toLowerCase() === trimmedEmail) {
-              cachedPartner.hasPassword = true;
-              this.setPartnerSession(cachedPartner, 'local-partner-jwt');
-              return { partner: cachedPartner, error: null };
-            }
-          }
-        } catch (e) {
-          console.warn('[authService] Local password check error:', e);
-        }
-      }
-
-      if (res.status === 401 || res.status === 403 || (data && !data.success)) {
-        return { partner: null, error: new Error(data?.error || 'Invalid partner email or password.') };
-      }
-
-      // Offline dev fallback
-      if (process.env.NODE_ENV !== 'production') {
-        const fallbackPartner = {
-          id: 'dev-partner-01',
-          name: 'Partner Developer',
-          email: trimmedEmail,
-          company: 'AGX Partner Network',
-          referralCode: `AGX-PARTNER-${Math.floor(1000 + Math.random() * 9000)}`,
-          commissionRate: 0.10,
-          status: 'Active',
-          payoutMethod: 'UPI',
-          payoutDetails: {},
-          totalEarnings: 0,
-          paidEarnings: 0,
-          pendingEarnings: 0,
-          hasPassword: true
-        };
-        this.setPartnerSession(fallbackPartner, 'dev-partner-jwt');
-        return { partner: fallbackPartner, error: null };
-      }
-
-      return { partner: null, error: new Error('Partner authentication failed. Please verify credentials.') };
+      return { partner: null, error: new Error(data?.error || 'Invalid partner email or password.') };
     } catch (err: any) {
-      if (process.env.NODE_ENV !== 'production') {
-        const fallbackPartner = {
-          id: 'dev-partner-01',
-          name: 'Partner Developer',
-          email: email.trim().toLowerCase(),
-          company: 'AGX Partner Network',
-          referralCode: `AGX-DEV-${Math.floor(1000 + Math.random() * 9000)}`,
-          commissionRate: 0.10,
-          status: 'Active',
-          payoutMethod: 'UPI',
-          payoutDetails: {},
-          totalEarnings: 0,
-          paidEarnings: 0,
-          pendingEarnings: 0
-        };
-        this.setPartnerSession(fallbackPartner, 'dev-partner-jwt');
-        return { partner: fallbackPartner, error: null };
-      }
-      return { partner: null, error: err };
+      return { partner: null, error: err instanceof Error ? err : new Error('Partner authentication server unreachable.') };
     }
   },
 
-  // Partner Sign Up / Registration (100% MySQL via /api/auth/partner/register)
   async partnerSignUp(data: {
     name: string;
     email: string;
@@ -463,9 +376,13 @@ export const authService = {
     try {
       const trimmedEmail = data.email.trim().toLowerCase();
       const trimmedName = data.name.trim();
+      const cleanPassword = (data.password || '').trim();
 
       if (!trimmedEmail || !trimmedName) {
         return { partner: null, error: new Error('Name and email are required.') };
+      }
+      if (cleanPassword.length < 8) {
+        return { partner: null, error: new Error('Password must be at least 8 characters long.') };
       }
 
       const res = await fetch('/api/auth/partner/register', {
@@ -474,7 +391,7 @@ export const authService = {
         body: JSON.stringify({
           name: trimmedName,
           email: trimmedEmail,
-          password: data.password || 'Welcome123!',
+          password: cleanPassword,
           company: data.company || '',
           phone: data.phone || '',
           payoutMethod: data.payoutMethod || 'UPI',
@@ -488,36 +405,13 @@ export const authService = {
         return { partner: resData.partner, error: null };
       }
 
-      if (resData && !resData.success) {
-        return { partner: null, error: new Error(resData.error || 'Partner registration failed') };
-      }
-
-      // Offline dev fallback
-      const cleanSlug = (data.company || trimmedName).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 5) || 'AGX';
-      const fallbackPartner = {
-        id: `part-${Date.now()}`,
-        name: trimmedName,
-        email: trimmedEmail,
-        company: data.company || '',
-        phone: data.phone || '',
-        referralCode: `AGX-${cleanSlug}-${Math.floor(1000 + Math.random() * 9000)}`,
-        commissionRate: 0.10,
-        status: 'Active',
-        payoutMethod: data.payoutMethod || 'UPI',
-        payoutDetails: data.payoutDetails || {},
-        totalEarnings: 0,
-        paidEarnings: 0,
-        pendingEarnings: 0,
-        createdAt: new Date().toISOString()
-      };
-      this.setPartnerSession(fallbackPartner, 'dev-partner-jwt');
-      return { partner: fallbackPartner, error: null };
+      return { partner: null, error: new Error(resData?.error || 'Partner registration failed') };
     } catch (err: any) {
-      return { partner: null, error: err };
+      return { partner: null, error: err instanceof Error ? err : new Error(String(err)) };
     }
   },
 
-  // Trigger Google Sign-In for Partner Portal (100% Native MySQL Backend)
+  // Google Sign-In for Partner Portal — sends verified idToken OR accessToken to backend
   async signInWithGooglePartner(): Promise<{ partner: any | null; error: Error | null }> {
     try {
       const googleClientId =
@@ -525,262 +419,97 @@ export const authService = {
         (typeof window !== 'undefined' && (window as any).VITE_GOOGLE_CLIENT_ID) ||
         '25737906643-4838dv0vq39m33j3p7m8cclk194d4dqu.apps.googleusercontent.com';
 
-      // 1. If Google Identity Services SDK is loaded and Client ID is configured
-      if (typeof window !== 'undefined' && (window as any).google?.accounts?.id && googleClientId) {
-        return new Promise((resolve) => {
-          let hasResolved = false;
+      if (typeof window === 'undefined' || !(window as any).google?.accounts?.id || !googleClientId) {
+        return {
+          partner: null,
+          error: new Error('Google Identity Services failed to load. Please sign in with email and password or disable ad blockers.')
+        };
+      }
 
-          const handleCredential = async (response: any) => {
-            if (hasResolved) return;
-            hasResolved = true;
+      return new Promise((resolve) => {
+        let hasResolved = false;
 
-            // 1. Decode Google ID token payload locally to extract verified profile
-            let googleProfile: any = null;
-            try {
-              if (response.credential) {
-                const base64Url = response.credential.split('.')[1];
-                const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-                const jsonPayload = decodeURIComponent(
-                  atob(base64)
-                    .split('')
-                    .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-                    .join('')
-                );
-                googleProfile = JSON.parse(jsonPayload);
-              }
-            } catch (decErr) {
-              console.warn('[Google JWT Decode]', decErr);
+        const finish = (result: { partner: any | null; error: Error | null }) => {
+          if (hasResolved) return;
+          hasResolved = true;
+          clearTimeout(safetyTimer);
+          resolve(result);
+        };
+
+        const safetyTimer = setTimeout(() => {
+          finish({ partner: null, error: new Error('Google sign-in timed out or popup was closed.') });
+        }, 120000);
+
+        const exchangeToken = async (payload: { idToken?: string; accessToken?: string }) => {
+          try {
+            const res = await fetch('/api/auth/google/partner', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data && data.success && data.partner) {
+              this.setPartnerSession(data.partner, data.token);
+              finish({ partner: data.partner, error: null });
+              return;
             }
+            finish({ partner: null, error: new Error(data?.error || 'Google authentication failed') });
+          } catch (err: any) {
+            finish({ partner: null, error: err instanceof Error ? err : new Error(String(err)) });
+          }
+        };
 
-            try {
-              const res = await fetch('/api/auth/google/partner', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  idToken: response.credential,
-                  email: googleProfile?.email,
-                  name: googleProfile?.name,
-                  picture: googleProfile?.picture,
-                  sub: googleProfile?.sub
-                })
-              });
-              const data = await res.json().catch(() => null);
+        const handleCredential = async (response: any) => {
+          if (!response?.credential) {
+            finish({ partner: null, error: new Error('Google credential was empty') });
+            return;
+          }
+          await exchangeToken({ idToken: response.credential });
+        };
 
-              if (res.ok && data && data.success && data.partner) {
-                this.setPartnerSession(data.partner, data.token);
-                resolve({ partner: data.partner, error: null });
-                return;
-              }
-
-              // If backend API or database is offline in local dev, log in with real decoded Google account
-              if (googleProfile?.email) {
-                const partnerEmail = googleProfile.email.toLowerCase();
-                const partnerName = googleProfile.name || partnerEmail.split('@')[0];
-                const cleanSlug = partnerName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'AGX';
-                const devPartner = {
-                  id: `google-${googleProfile.sub || Date.now()}`,
-                  name: partnerName,
-                  email: partnerEmail,
-                  company: 'AGX Partner Network',
-                  referralCode: `AGX-${cleanSlug}-${Math.floor(1000 + Math.random() * 9000)}`,
-                  commissionRate: 0.10,
-                  status: 'Active',
-                  payoutMethod: 'UPI',
-                  payoutDetails: {},
-                  totalEarnings: 0,
-                  paidEarnings: 0,
-                  pendingEarnings: 0,
-                  avatarUrl: googleProfile.picture || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(partnerEmail)}`,
-                  hasPassword: false,
-                  createdAt: new Date().toISOString()
-                };
-                this.setPartnerSession(devPartner, 'dev-google-jwt');
-                resolve({ partner: devPartner, error: null });
-                return;
-              }
-
-              resolve({
-                partner: null,
-                error: new Error(data?.error || 'Google authentication failed')
-              });
-            } catch (err: any) {
-              if (googleProfile?.email) {
-                const partnerEmail = googleProfile.email.toLowerCase();
-                const partnerName = googleProfile.name || partnerEmail.split('@')[0];
-                const cleanSlug = partnerName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'AGX';
-                const devPartner = {
-                  id: `google-${googleProfile.sub || Date.now()}`,
-                  name: partnerName,
-                  email: partnerEmail,
-                  company: 'AGX Partner Network',
-                  referralCode: `AGX-${cleanSlug}-${Math.floor(1000 + Math.random() * 9000)}`,
-                  commissionRate: 0.10,
-                  status: 'Active',
-                  payoutMethod: 'UPI',
-                  payoutDetails: {},
-                  totalEarnings: 0,
-                  paidEarnings: 0,
-                  pendingEarnings: 0,
-                  avatarUrl: googleProfile.picture,
-                  hasPassword: false,
-                  createdAt: new Date().toISOString()
-                };
-                this.setPartnerSession(devPartner, 'dev-google-jwt');
-                resolve({ partner: devPartner, error: null });
-                return;
-              }
-              resolve({ partner: null, error: err });
-            }
-          };
-
-          (window as any).google.accounts.id.initialize({
-            client_id: googleClientId,
-            callback: handleCredential,
-            auto_select: false,
-            cancel_on_tap_outside: true
-          });
-
-          // Trigger Google One-Tap / Account Chooser
-          (window as any).google.accounts.id.prompt((notification: any) => {
-            if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-              // Fall back to standard OAuth token client popup
-              try {
-                const tokenClient = (window as any).google.accounts.oauth2.initTokenClient({
-                  client_id: googleClientId,
-                  scope: 'email profile openid',
-                  callback: async (tokenRes: any) => {
-                    if (hasResolved) return;
-                    hasResolved = true;
-                    if (tokenRes.error) {
-                      resolve({ partner: null, error: new Error(tokenRes.error_description || tokenRes.error) });
-                      return;
-                    }
-                    try {
-                      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                        headers: { Authorization: `Bearer ${tokenRes.access_token}` }
-                      });
-                      const userInfo = await userInfoRes.json();
-                      const res = await fetch('/api/auth/google/partner', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                          email: userInfo.email,
-                          name: userInfo.name,
-                          picture: userInfo.picture,
-                          sub: userInfo.sub
-                        })
-                      });
-                      const data = await res.json().catch(() => null);
-                      if (res.ok && data && data.success && data.partner) {
-                        this.setPartnerSession(data.partner, data.token);
-                        resolve({ partner: data.partner, error: null });
-                        return;
-                      }
-                      if (userInfo?.email) {
-                        const partnerEmail = userInfo.email.toLowerCase();
-                        const partnerName = userInfo.name || partnerEmail.split('@')[0];
-                        const cleanSlug = partnerName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'AGX';
-                        const devPartner = {
-                          id: `google-${userInfo.sub || Date.now()}`,
-                          name: partnerName,
-                          email: partnerEmail,
-                          company: 'AGX Partner Network',
-                          referralCode: `AGX-${cleanSlug}-${Math.floor(1000 + Math.random() * 9000)}`,
-                          commissionRate: 0.10,
-                          status: 'Active',
-                          payoutMethod: 'UPI',
-                          payoutDetails: {},
-                          totalEarnings: 0,
-                          paidEarnings: 0,
-                          pendingEarnings: 0,
-                          avatarUrl: userInfo.picture,
-                          hasPassword: false,
-                          createdAt: new Date().toISOString()
-                        };
-                        this.setPartnerSession(devPartner, 'dev-google-jwt');
-                        resolve({ partner: devPartner, error: null });
-                        return;
-                      }
-                      resolve({ partner: null, error: new Error(data?.error || 'Google partner sign-in failed') });
-                    } catch (e: any) {
-                      resolve({ partner: null, error: e });
-                    }
-                  }
-                });
-                tokenClient.requestAccessToken({ prompt: 'select_account' });
-              } catch (popupErr: any) {
-                if (!hasResolved) {
-                  hasResolved = true;
-                  resolve({ partner: null, error: popupErr });
-                }
-              }
-            }
-          });
+        (window as any).google.accounts.id.initialize({
+          client_id: googleClientId,
+          callback: handleCredential,
+          auto_select: false,
+          cancel_on_tap_outside: true
         });
-      }
 
-      // 2. Dev / Testing mode fallback if VITE_GOOGLE_CLIENT_ID is not configured yet in .env
-      const defaultEmail = 'partner.demo@gmail.com';
-      const defaultName = 'Google Partner User';
-      const promptEmail = prompt(
-        'Google Client ID is not yet configured in .env (VITE_GOOGLE_CLIENT_ID).\n\nTo test Google Partner Login now, enter a Google test email (or press OK to use default):',
-        defaultEmail
-      );
-
-      if (promptEmail === null) {
-        return { partner: null, error: new Error('Google sign-in cancelled.') };
-      }
-
-      const activeEmail = promptEmail.trim().toLowerCase() || defaultEmail;
-      const res = await fetch('/api/auth/google/partner', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: activeEmail,
-          name: defaultName,
-          picture: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(activeEmail)}`,
-          sub: 'google_test_' + Date.now()
-        })
+        (window as any).google.accounts.id.prompt((notification: any) => {
+          if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
+            try {
+              const tokenClient = (window as any).google.accounts.oauth2.initTokenClient({
+                client_id: googleClientId,
+                scope: 'email profile openid',
+                callback: async (tokenRes: any) => {
+                  if (tokenRes.error || !tokenRes.access_token) {
+                    finish({ partner: null, error: new Error(tokenRes.error_description || tokenRes.error || 'Google popup sign-in cancelled') });
+                    return;
+                  }
+                  await exchangeToken({ accessToken: tokenRes.access_token });
+                },
+                error_callback: (err: any) => {
+                  finish({ partner: null, error: new Error(err?.message || 'Google sign-in popup was closed.') });
+                }
+              });
+              tokenClient.requestAccessToken({ prompt: 'select_account' });
+            } catch (popupErr: any) {
+              finish({ partner: null, error: popupErr instanceof Error ? popupErr : new Error(String(popupErr)) });
+            }
+          } else if (notification.isDismissedMoment && notification.isDismissedMoment()) {
+            finish({ partner: null, error: null });
+          }
+        });
       });
-      const data = await res.json().catch(() => null);
-
-      if (res.ok && data && data.success && data.partner) {
-        this.setPartnerSession(data.partner, data.token);
-        return { partner: data.partner, error: null };
-      }
-
-      // Offline dev fallback if server is offline
-      const cleanSlug = activeEmail.split('@')[0].toUpperCase().slice(0, 4) || 'AGX';
-      const fallbackPartner = {
-        id: `google-part-${Date.now()}`,
-        name: defaultName,
-        email: activeEmail,
-        company: 'Google Network Partner',
-        referralCode: `AGX-${cleanSlug}-${Math.floor(1000 + Math.random() * 9000)}`,
-        commissionRate: 0.10,
-        status: 'Active',
-        payoutMethod: 'UPI',
-        payoutDetails: {},
-        totalEarnings: 0,
-        paidEarnings: 0,
-        pendingEarnings: 0,
-        avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(activeEmail)}`,
-        createdAt: new Date().toISOString()
-      };
-      this.setPartnerSession(fallbackPartner, 'dev-google-jwt');
-      return { partner: fallbackPartner, error: null };
     } catch (err: any) {
-      return { partner: null, error: err };
+      return { partner: null, error: err instanceof Error ? err : new Error(String(err)) };
     }
   },
 
-  // Alias for backward-compatibility with PartnerAuth handleGoogleAuth
-  async signInWithGoogle(redirectPath?: string): Promise<{ partner?: any; error: Error | null }> {
+  async signInWithGoogle(_redirectPath?: string): Promise<{ partner?: any; error: Error | null }> {
     const result = await this.signInWithGooglePartner();
     return { partner: result.partner, error: result.error };
   },
 
-  // Update Partner Password (100% MySQL via /api/auth/partner/update-password with local cache)
   async updatePartnerPassword(
     partnerId: string,
     email: string,
@@ -792,68 +521,47 @@ export const authService = {
       const trimmedCurrent = currentPassword ? currentPassword.trim() : '';
       const trimmedNew = newPassword.trim();
 
-      if (!trimmedNew) {
-        return { success: false, error: new Error('New password is required.') };
-      }
-      if (trimmedNew.length < 8) {
+      if (!trimmedNew || trimmedNew.length < 8) {
         return { success: false, error: new Error('New password must be at least 8 characters long.') };
       }
 
-      // 1. Immediately cache password locally so offline dev & instant login work
-      if (typeof window !== 'undefined') {
-        try {
-          const passMapRaw = localStorage.getItem('agx_crm_partner_passwords') || '{}';
-          const passMap = JSON.parse(passMapRaw);
-          passMap[trimmedEmail] = trimmedNew;
-          localStorage.setItem('agx_crm_partner_passwords', JSON.stringify(passMap));
+      const isPartnerContext = typeof window !== 'undefined' && (window.location.pathname.startsWith('/partner') || window.location.hash.startsWith('#partner'));
+      const token = typeof window !== 'undefined'
+        ? (isPartnerContext
+            ? localStorage.getItem('agx_crm_partner_token')
+            : (getStaffAuthItem('agx_crm_token') || localStorage.getItem('agx_crm_partner_token')))
+        : null;
 
-          // Also update active session partner hasPassword flag
-          const session = this.getCurrentPartner();
-          if (session && session.email.toLowerCase() === trimmedEmail) {
-            session.hasPassword = true;
-            this.setPartnerSession(session);
-          }
-        } catch (e) {
-          console.warn('[authService] Failed to cache local password:', e);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch('/api/auth/partner/update-password', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          partnerId,
+          email: trimmedEmail,
+          oldPassword: trimmedCurrent,
+          newPassword: trimmedNew
+        })
+      });
+
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.success) {
+        const session = this.getCurrentPartner();
+        if (session && session.email?.toLowerCase() === trimmedEmail) {
+          session.hasPassword = true;
+          this.setPartnerSession(session, data.token || undefined);
         }
-      }
-
-      // 2. Sync to Backend MySQL /api/auth/partner/update-password
-      try {
-        const res = await fetch('/api/auth/partner/update-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            partnerId,
-            email: trimmedEmail,
-            oldPassword: trimmedCurrent,
-            newPassword: trimmedNew
-          })
-        });
-
-        const data = await res.json().catch(() => null);
-        if (res.ok && data && data.success) {
-          return { success: true, error: null };
-        }
-
-        // If backend returned explicit 401 for incorrect current password, propagate it
-        if (res.status === 401 && data?.error) {
-          return { success: false, error: new Error(data.error) };
-        }
-
-        // If backend returned 500, 404, or proxy failure, but local cache succeeded:
-        console.warn('[authService] Backend sync notice (password saved locally):', data?.error || res.statusText);
-        return { success: true, error: null };
-      } catch (networkErr: any) {
-        console.warn('[authService] Backend offline, password saved locally:', networkErr.message);
         return { success: true, error: null };
       }
+
+      return { success: false, error: new Error(data?.error || 'Failed to update password') };
     } catch (err: any) {
       return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
     }
   },
 
-  // Update Staff Password (100% MySQL via /api/auth/update-password)
   async updateStaffPassword(
     userId: string,
     email: string,
@@ -861,9 +569,13 @@ export const authService = {
     newPassword: string
   ): Promise<{ success: boolean; error: Error | null }> {
     try {
+      const token = typeof window !== 'undefined' ? getStaffAuthItem('agx_crm_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
       const res = await fetch('/api/auth/update-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           userId,
           email: email.trim().toLowerCase(),
@@ -873,15 +585,116 @@ export const authService = {
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data && data.success) {
+        if (data.token && typeof window !== 'undefined') {
+          if (localStorage.getItem('agx_crm_token')) {
+            localStorage.setItem('agx_crm_token', data.token);
+          } else if (sessionStorage.getItem('agx_crm_token')) {
+            sessionStorage.setItem('agx_crm_token', data.token);
+          }
+        }
         return { success: true, error: null };
       }
       return { success: false, error: new Error(data?.error || 'Failed to update password') };
     } catch (err: any) {
-      return { success: false, error: err };
+      return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
     }
   },
 
-  // Notify listeners of auth events
+  async setupTotp(currentPassword: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; setupToken?: string; error?: string }> {
+    try {
+      const token = typeof window !== 'undefined' ? getStaffAuthItem('agx_crm_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch('/api/auth/totp/setup', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ currentPassword })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return { success: false, error: data?.error || 'Failed to initiate 2FA setup' };
+      }
+      return { success: true, secret: data.secret, otpauthUrl: data.otpauthUrl, setupToken: data.setupToken };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error starting 2FA setup' };
+    }
+  },
+
+  async enableTotp(setupToken: string, code: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const token = typeof window !== 'undefined' ? getStaffAuthItem('agx_crm_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch('/api/auth/totp/enable', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ setupToken, code })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return { success: false, error: data?.error || 'Failed to verify authenticator code' };
+      }
+      const existing = this.getStaffSession();
+      if (existing) {
+        const updated = { ...existing, twoFactorEnabled: true };
+        this.setStaffSession(updated, token || undefined, Boolean(typeof window !== 'undefined' && localStorage.getItem('agx_crm_token')));
+        this.notifyAuthChange('USER_UPDATED', updated);
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error enabling 2FA' };
+    }
+  },
+
+  async disableTotp(currentPassword: string, code?: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const token = typeof window !== 'undefined' ? getStaffAuthItem('agx_crm_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch('/api/auth/totp/disable', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ currentPassword, code })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return { success: false, error: data?.error || 'Failed to disable 2FA' };
+      }
+      const existing = this.getStaffSession();
+      if (existing) {
+        const updated = { ...existing, twoFactorEnabled: false };
+        this.setStaffSession(updated, token || undefined, Boolean(typeof window !== 'undefined' && localStorage.getItem('agx_crm_token')));
+        this.notifyAuthChange('USER_UPDATED', updated);
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error disabling 2FA' };
+    }
+  },
+
+  async logoutOtherDevices(): Promise<{ success: boolean; error?: string }> {
+    try {
+      const token = typeof window !== 'undefined' ? getStaffAuthItem('agx_crm_token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch('/api/auth/logout-all', { method: 'POST', headers });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        return { success: false, error: data?.error || 'Failed to revoke other sessions' };
+      }
+      if (data.token && typeof window !== 'undefined') {
+        if (localStorage.getItem('agx_crm_token')) {
+          localStorage.setItem('agx_crm_token', data.token);
+        } else if (sessionStorage.getItem('agx_crm_token')) {
+          sessionStorage.setItem('agx_crm_token', data.token);
+        }
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error revoking other sessions' };
+    }
+  },
+
   notifyAuthChange(event: string, data: any) {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('agx_auth_state_change', { detail: { event, data } }));
@@ -891,7 +704,6 @@ export const authService = {
     }
   },
 
-  // Auth State Change listener for React components
   onAuthStateChange(callback: (event: string, session: any) => void) {
     if (typeof window === 'undefined') return () => {};
     const handler = (e: Event) => {
@@ -906,4 +718,3 @@ export const authService = {
 };
 
 export default authService;
-

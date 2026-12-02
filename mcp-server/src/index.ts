@@ -5,10 +5,44 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 
 import { searchLeads, createLead, updateLead, logLeadActivity } from './tools/leads.js';
 import { searchClients, createClient, updateClient } from './tools/clients.js';
-import { listProjects, createProject, updateProject } from './tools/projects.js';
+import { listProjects, createProject, updateProject, updateMilestone } from './tools/projects.js';
 import { getTasks, createTask, updateTask } from './tools/tasks.js';
-import { getFinancialSummary, listInvoices, recordPayment } from './tools/finance.js';
+import {
+  getFinancialSummary,
+  listInvoices,
+  createInvoice,
+  recordPayment,
+  createQuotation,
+  recordExpense,
+  recordPartnerPayout,
+} from './tools/finance.js';
 import { getUpcomingEvents, scheduleEvent } from './tools/calendar.js';
+import {
+  getDailyBriefing,
+  convertLeadToClient,
+  listIssues,
+  resolveIssue,
+  calculatePartnerCommissions,
+  createPartnerReferral,
+} from './tools/operations.js';
+import {
+  listAgreements,
+  listDocuments,
+  addDocumentLink,
+  queryVaultCredentials,
+  getAuditLogs,
+  getCompanySettings,
+  listTrash,
+  listPartnerEodReports,
+  listDemoRequests,
+  listQuotations,
+  listExpenses,
+  createIssue,
+  createMilestone,
+  getTeamWorkload,
+  issueCreditNote,
+  getOverdueInvoices,
+} from './tools/extended.js';
 
 // Define AGX CRM MCP Server
 const server = new Server(
@@ -318,6 +352,173 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         },
       },
       {
+        name: 'get_daily_briefing',
+        description: 'Get 10-second executive briefing on urgent tasks, follow-ups, calendar events, and overdue receivables.',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'convert_lead_to_client',
+        description: 'Atomically convert a WON lead into a Client, Project, Milestones, Starter Tasks & Partner Attribution.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            lead_id: { type: 'string' },
+            lead_name: { type: 'string' },
+            company: { type: 'string' },
+            project_name: { type: 'string' },
+            service_type: { type: 'string' },
+            project_manager: { type: 'string' },
+            project_value: { type: 'number' },
+            milestone_split: { type: 'string', enum: ['50/50', '40/30/30', '30/70', '100'] },
+          },
+        },
+      },
+      {
+        name: 'update_milestone',
+        description: 'Update a project milestone status, progress percentage, amount, or due date.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            title: { type: 'string' },
+            status: { type: 'string', enum: ['Pending', 'In Progress', 'Completed'] },
+            progress: { type: 'number' },
+            due_date: { type: 'string' },
+            amount: { type: 'number' },
+            is_invoiced: { type: 'boolean' },
+          },
+        },
+      },
+      {
+        name: 'create_invoice',
+        description: 'Create a GST-compliant invoice for a client or project.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            client_name: { type: 'string' },
+            client_id: { type: 'string' },
+            project_id: { type: 'string' },
+            project_name: { type: 'string' },
+            service_description: { type: 'string' },
+            amount: { type: 'number' },
+            due_days: { type: 'number' },
+            is_gst: { type: 'boolean' },
+            notes: { type: 'string' },
+          },
+          required: ['client_name'],
+        },
+      },
+      {
+        name: 'create_quotation',
+        description: 'Create a GST-compliant quotation for a lead or client.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            client_name: { type: 'string' },
+            lead_name: { type: 'string' },
+            lead_id: { type: 'string' },
+            client_id: { type: 'string' },
+            project_name: { type: 'string' },
+            service_description: { type: 'string' },
+            amount: { type: 'number' },
+            valid_days: { type: 'number' },
+            is_gst: { type: 'boolean' },
+            notes: { type: 'string' },
+          },
+        },
+      },
+      {
+        name: 'record_expense',
+        description: 'Record an approved operating expense in the CRM finance ledger.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            amount: { type: 'number' },
+            category: { type: 'string' },
+            description: { type: 'string' },
+            vendor: { type: 'string' },
+            expense_date: { type: 'string' },
+            payment_method: { type: 'string' },
+          },
+          required: ['amount'],
+        },
+      },
+      {
+        name: 'list_issues',
+        description: 'List client QA portal issue tickets filtered by status, priority, or project.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            status: { type: 'string', enum: ['REPORTED', 'IN REVIEW', 'IN PROGRESS', 'RESOLVED', 'CLOSED'] },
+            priority: { type: 'string', enum: ['Low', 'Medium', 'High', 'Critical'] },
+            project_name: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'resolve_issue',
+        description: 'Resolve or update a QA issue ticket by ticket number or ID.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ticket_number: { type: 'string' },
+            issue_id: { type: 'string' },
+            status: { type: 'string', enum: ['IN REVIEW', 'IN PROGRESS', 'RESOLVED', 'CLOSED'] },
+            resolution_notes: { type: 'string' },
+          },
+        },
+      },
+      {
+        name: 'calculate_partner_commissions',
+        description: 'Calculate a partner commission balance, earned rewards, and payout availability.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            partner_code: { type: 'string' },
+            partner_name: { type: 'string' },
+            partner_id: { type: 'string' },
+          },
+        },
+      },
+      {
+        name: 'create_partner_referral',
+        description: 'Log a new referred prospect under an AGX Partner.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            partner_id: { type: 'string' },
+            partner_name: { type: 'string' },
+            referral_code: { type: 'string' },
+            client_name: { type: 'string' },
+            client_email: { type: 'string' },
+            client_phone: { type: 'string' },
+            company: { type: 'string' },
+            deal_value: { type: 'number' },
+            notes: { type: 'string' },
+          },
+          required: ['client_name'],
+        },
+      },
+      {
+        name: 'record_partner_payout',
+        description: 'Record a partner commission payout transactionally with 5% TDS, PAN validation & balance lock.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            partner_code: { type: 'string' },
+            partner_id: { type: 'string' },
+            amount: { type: 'number' },
+            pan_tax_id: { type: 'string' },
+            payment_method: { type: 'string' },
+            transaction_ref: { type: 'string' },
+            status: { type: 'string', enum: ['Completed', 'Pending'] },
+            notes: { type: 'string' },
+          },
+          required: ['amount'],
+        },
+      },
+      {
         name: 'schedule_event',
         description: 'Schedule a meeting or calendar event.',
         inputSchema: {
@@ -335,6 +536,191 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           required: ['title', 'start_time'],
         },
       },
+      // Extended Phase 4.7 Tools
+      {
+        name: 'list_agreements',
+        description: 'List client agreements, NDAs, MSAs, and proposals with status filtering.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            client_id: { type: 'string' },
+            agreement_type: { type: 'string' },
+            status: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'list_documents',
+        description: 'List CRM documents, contracts, specs, and asset links.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            doc_type: { type: 'string' },
+            client_id: { type: 'string' },
+            project_id: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'add_document_link',
+        description: 'Save a verified https document or asset link into the CRM Documents Vault.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            file_url: { type: 'string' },
+            doc_type: { type: 'string' },
+            client_name: { type: 'string' },
+            project_name: { type: 'string' },
+          },
+          required: ['title', 'file_url'],
+        },
+      },
+      {
+        name: 'query_vault_credentials',
+        description: 'Search non-secret credential vault metadata (platform, username, environment, rotation alerts). Secrets remain masked.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            platform_or_client: { type: 'string' },
+            environment: { type: 'string', enum: ['Production', 'Staging', 'Development'] },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'get_audit_logs',
+        description: 'Query security and mutation audit logs by actor, action type, or entity type.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            user_name: { type: 'string' },
+            action_type: { type: 'string' },
+            entity_type: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'get_company_settings',
+        description: 'Read company legal profile, GSTIN, default tax rate, FX rates, and remittance configuration.',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'list_trash',
+        description: 'List soft-deleted items currently residing in Trash & Recycle Bin across modules.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            module: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'list_partner_eod_reports',
+        description: 'List daily partner EOD reports submitted through the Partner Portal.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            partner_name: { type: 'string' },
+            reviewed: { type: 'boolean' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'list_demo_requests',
+        description: 'List scheduled or requested partner client demos from the Demo Queue.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            status: { type: 'string' },
+            partner_name: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'list_quotations',
+        description: 'Search commercial quotations by client name or status.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            client_name: { type: 'string' },
+            status: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'list_expenses',
+        description: 'List recorded agency expenses with optional category filter and spend totals.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            category: { type: 'string' },
+            limit: { type: 'number' },
+          },
+        },
+      },
+      {
+        name: 'create_issue',
+        description: 'Log a new internal QA issue or bug ticket linked to a project.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+            project_name: { type: 'string' },
+            issue_type: { type: 'string' },
+            priority: { type: 'string', enum: ['Low', 'Medium', 'High', 'Critical'] },
+            assigned_to: { type: 'string' },
+          },
+          required: ['title'],
+        },
+      },
+      {
+        name: 'create_milestone',
+        description: 'Create a billable deliverable milestone under a project.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            project_name: { type: 'string' },
+            title: { type: 'string' },
+            due_date: { type: 'string' },
+            amount: { type: 'number' },
+            description: { type: 'string' },
+          },
+          required: ['project_name', 'title'],
+        },
+      },
+      {
+        name: 'get_team_workload',
+        description: 'Compute open tasks, overdue count, blocked tasks, and estimated vs actual hours per assignee.',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        name: 'issue_credit_note',
+        description: 'Issue a GST-aligned Credit Note document linked to an existing invoice inside a database transaction.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            invoice_number: { type: 'string' },
+            invoice_id: { type: 'string' },
+            credit_amount: { type: 'number' },
+            reason: { type: 'string' },
+          },
+          required: ['credit_amount'],
+        },
+      },
+      {
+        name: 'get_overdue_invoices',
+        description: 'List collectible overdue invoices (excluding drafts/cancelled/credit notes) with copyable payment reminder text.',
+        inputSchema: { type: 'object', properties: {} },
+      },
     ],
   };
 });
@@ -348,6 +734,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     let result;
 
     switch (name) {
+      // Daily Briefing & Operations
+      case 'get_daily_briefing':
+        result = await getDailyBriefing();
+        break;
+      case 'convert_lead_to_client':
+        result = await convertLeadToClient(toolArgs as any);
+        break;
+      case 'update_milestone':
+        result = await updateMilestone(toolArgs as any);
+        break;
+
       // Leads
       case 'search_leads':
         result = await searchLeads(toolArgs as any);
@@ -402,8 +799,34 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'list_invoices':
         result = await listInvoices(toolArgs as any);
         break;
+      case 'create_invoice':
+        result = await createInvoice(toolArgs as any);
+        break;
       case 'record_payment':
         result = await recordPayment(toolArgs as any);
+        break;
+      case 'create_quotation':
+        result = await createQuotation(toolArgs as any);
+        break;
+      case 'record_expense':
+        result = await recordExpense(toolArgs as any);
+        break;
+
+      // Issues & Partners
+      case 'list_issues':
+        result = await listIssues(toolArgs as any);
+        break;
+      case 'resolve_issue':
+        result = await resolveIssue(toolArgs as any);
+        break;
+      case 'calculate_partner_commissions':
+        result = await calculatePartnerCommissions(toolArgs as any);
+        break;
+      case 'create_partner_referral':
+        result = await createPartnerReferral(toolArgs as any);
+        break;
+      case 'record_partner_payout':
+        result = await recordPartnerPayout(toolArgs as any);
         break;
 
       // Calendar
@@ -412,6 +835,56 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         break;
       case 'schedule_event':
         result = await scheduleEvent(toolArgs as any);
+        break;
+
+      // Extended Phase 4.7 Tools
+      case 'list_agreements':
+        result = await listAgreements(toolArgs as any);
+        break;
+      case 'list_documents':
+        result = await listDocuments(toolArgs as any);
+        break;
+      case 'add_document_link':
+        result = await addDocumentLink(toolArgs as any);
+        break;
+      case 'query_vault_credentials':
+        result = await queryVaultCredentials(toolArgs as any);
+        break;
+      case 'get_audit_logs':
+        result = await getAuditLogs(toolArgs as any);
+        break;
+      case 'get_company_settings':
+        result = await getCompanySettings();
+        break;
+      case 'list_trash':
+        result = await listTrash(toolArgs as any);
+        break;
+      case 'list_partner_eod_reports':
+        result = await listPartnerEodReports(toolArgs as any);
+        break;
+      case 'list_demo_requests':
+        result = await listDemoRequests(toolArgs as any);
+        break;
+      case 'list_quotations':
+        result = await listQuotations(toolArgs as any);
+        break;
+      case 'list_expenses':
+        result = await listExpenses(toolArgs as any);
+        break;
+      case 'create_issue':
+        result = await createIssue(toolArgs as any);
+        break;
+      case 'create_milestone':
+        result = await createMilestone(toolArgs as any);
+        break;
+      case 'get_team_workload':
+        result = await getTeamWorkload();
+        break;
+      case 'issue_credit_note':
+        result = await issueCreditNote(toolArgs as any);
+        break;
+      case 'get_overdue_invoices':
+        result = await getOverdueInvoices();
         break;
 
       default:

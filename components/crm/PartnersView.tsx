@@ -4,15 +4,19 @@ import {
   Handshake, Users, DollarSign, IndianRupee, Wallet, Search, Filter, Plus, Edit2,
   Trash2, ExternalLink, CheckCircle2, AlertCircle, AlertTriangle, Clock, ArrowUpRight,
   Sparkles, Shield, ChevronRight, X, Phone, Mail, Building, CreditCard, TrendingUp, Download,
-  Award, Zap, Calendar, FileText
+  Award, Zap, Calendar, FileText, Key
 } from 'lucide-react';
 import { Partner, PartnerReferral, PartnerPayout, calculatePartnerTier, getEffectivePartnerRate } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
+import { apiClient } from '../../lib/apiClient';
 import { toast } from '../../lib/toastStore';
 import { exportService } from '../../lib/exportService';
 import { AdminDemoQueueView } from './sop/AdminDemoQueueView';
 import { AdminEodReviewHub } from './sop/AdminEodReviewHub';
 import { AdminGametapeHub } from './sop/AdminGametapeHub';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 
 function formatLastLogin(dateStr?: string): { relative: string; full: string; isRecent: boolean } {
   if (!dateStr) return { relative: 'Never', full: 'No login record', isRecent: false };
@@ -75,6 +79,14 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     }
   }, [initialSelectedId, store.partners]);
 
+  useEffect(() => {
+    if (!selectedPartner) return;
+    const latest = store.partners.find(p => p.id === selectedPartner.id);
+    if (latest && latest !== selectedPartner) {
+      setSelectedPartner(latest);
+    }
+  }, [store.partners, selectedPartner]);
+
   const [isAddPartnerModalOpen, setIsAddPartnerModalOpen] = useState(false);
   const [isPayoutModalOpen, setIsPayoutModalOpen] = useState(false);
   const [payoutTargetPartner, setPayoutTargetPartner] = useState<Partner | null>(null);
@@ -87,9 +99,15 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [editCustomRatePct, setEditCustomRatePct] = useState<string>('30');
   const [editCustomRateReason, setEditCustomRateReason] = useState<string>('');
 
-  // Super Admin Partner Deletion State
+  // Super Admin Partner Edit, Password Reset & Deletion State
+  const [editingPartner, setEditingPartner] = useState<Partner | null>(null);
+  const [resetPasswordPartner, setResetPasswordPartner] = useState<Partner | null>(null);
+  const [partnerNewPassword, setPartnerNewPassword] = useState('');
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [partnerToDelete, setPartnerToDelete] = useState<Partner | null>(null);
   const [isDeletingPartner, setIsDeletingPartner] = useState(false);
+  const [payoutToApprove, setPayoutToApprove] = useState<{ id: string; defaultUtr: string } | null>(null);
+  const [payoutToReject, setPayoutToReject] = useState<{ id: string; partnerName?: string; amount: number } | null>(null);
 
   // Check if current user has Super Admin or Partner Management deletion authority
   const canDeletePartner = useMemo(() => {
@@ -127,6 +145,11 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [addCustomRateReason, setAddCustomRateReason] = useState('');
   const [addPayoutMethod, setAddPayoutMethod] = useState<'UPI' | 'Bank Transfer' | 'PayPal'>('UPI');
   const [addUpiId, setAddUpiId] = useState('');
+  const [addBankName, setAddBankName] = useState('');
+  const [addAccountName, setAddAccountName] = useState('');
+  const [addAccountNumber, setAddAccountNumber] = useState('');
+  const [addIfsc, setAddIfsc] = useState('');
+  const [addPaypalEmail, setAddPaypalEmail] = useState('');
 
   // Record Payout Form State
   const [payoutAmount, setPayoutAmount] = useState('');
@@ -199,7 +222,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       customRateSetBy: isCustom ? 'Super Admin' : undefined,
       status: 'Active',
       payoutMethod: addPayoutMethod,
-      payoutDetails: addPayoutMethod === 'UPI' ? { upiId: addUpiId.trim() } : {},
+      payoutDetails: addPayoutMethod === 'UPI'
+        ? { upiId: addUpiId.trim() || undefined }
+        : addPayoutMethod === 'Bank Transfer'
+        ? {
+            bankName: addBankName.trim() || undefined,
+            accountName: addAccountName.trim() || addName.trim() || undefined,
+            accountNumber: addAccountNumber.trim() || undefined,
+            ifsc: addIfsc.trim().toUpperCase() || undefined
+          }
+        : { paypalEmail: addPaypalEmail.trim() || undefined },
       totalEarnings: 0,
       paidEarnings: 0,
       pendingEarnings: 0
@@ -211,6 +243,11 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     setAddCompany('');
     setAddPhone('');
     setAddUpiId('');
+    setAddBankName('');
+    setAddAccountName('');
+    setAddAccountNumber('');
+    setAddIfsc('');
+    setAddPaypalEmail('');
     setAddIsCustomRate(false);
     setAddCustomRatePct('30');
     setAddCustomRateReason('');
@@ -326,15 +363,61 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     return store.partnerPayouts.filter(p => p.status === 'Pending');
   }, [store.partnerPayouts]);
 
+  const pendingUtrClaims = useMemo(() => {
+    const claims: Array<{
+      referralId: string;
+      partnerId: string;
+      partnerName: string;
+      clientName: string;
+      utrId: string;
+      utrNumber: string;
+      amount: number;
+      submittedAt: string;
+      paymentDate?: string;
+    }> = [];
+    for (const ref of store.partnerReferrals) {
+      for (const sub of ref.utrSubmissions || []) {
+        if (sub.status === 'Pending Verification') {
+          const p = store.partners.find(ptr => ptr.id === ref.partnerId);
+          claims.push({
+            referralId: ref.id,
+            partnerId: ref.partnerId,
+            partnerName: p?.name || 'Partner',
+            clientName: ref.clientName,
+            utrId: sub.id,
+            utrNumber: sub.utrNumber,
+            amount: Number(sub.amount || 0),
+            submittedAt: sub.reportedAt || sub.paymentDate,
+            paymentDate: sub.paymentDate,
+          });
+        }
+      }
+    }
+    return claims;
+  }, [store.partnerReferrals, store.partners]);
+
+  const handleVerifyUtrClaim = async (claim: typeof pendingUtrClaims[number], approve: boolean) => {
+    try {
+      await store.verifyUtrClaim(claim, approve);
+    } catch (err: any) {
+      toast.error('UTR Verification Failed', err?.message || 'Unable to verify UTR claim in MySQL.');
+    }
+  };
+
   const handleApprovePayout = (payoutId: string) => {
     const defaultUtr = `UTR-${Date.now().toString().slice(-6)}`;
-    const utr = window.prompt('Enter payout transaction reference (e.g., UTR / NEFT / IMPS Ref):', defaultUtr);
-    if (utr === null) return;
-    store.updatePartnerPayout(payoutId, {
+    setPayoutToApprove({ id: payoutId, defaultUtr });
+  };
+
+  const confirmApprovePayout = (utr?: string) => {
+    if (!payoutToApprove) return;
+    store.updatePartnerPayout(payoutToApprove.id, {
       status: 'Completed',
-      transactionRef: utr.trim() || defaultUtr,
+      transactionRef: (utr || '').trim() || payoutToApprove.defaultUtr,
       payoutDate: new Date().toISOString().split('T')[0]
     });
+    toast.success('Payout Disbursed', `Reference: ${(utr || '').trim() || payoutToApprove.defaultUtr}`);
+    setPayoutToApprove(null);
   };
 
   return (
@@ -355,13 +438,36 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => setIsAddPartnerModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 cursor-pointer shadow-sm btn-press"
-        >
-          <Plus size={15} />
-          <span>Onboard New Partner</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              exportService.exportTds194hCsv(
+                store.partnerPayouts.map(po => {
+                  const matchedPartner = store.partners.find(pr => pr.id === po.partnerId);
+                  return {
+                    ...po,
+                    partnerName: po.partnerName || matchedPartner?.name || 'Partner',
+                    payoutMethod: po.paymentMethod || matchedPartner?.payoutMethod || 'UPI',
+                    utrNumber: po.transactionRef,
+                    panTaxId: matchedPartner?.payoutDetails?.panTaxId
+                  };
+                })
+              );
+              toast.success('TDS 194H Exported', 'Partner payout tax register downloaded.');
+            }}
+            className="px-3.5 py-2.5 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs"
+          >
+            <Download size={14} /> TDS 194H CSV
+          </button>
+          <button
+            onClick={() => setIsAddPartnerModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 cursor-pointer shadow-sm btn-press"
+          >
+            <Plus size={15} />
+            <span>Onboard New Partner</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Metric Cards */}
@@ -440,14 +546,71 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {allPendingPayouts.slice(0, 3).map(p => (
-              <button
-                key={p.id}
-                onClick={() => handleApprovePayout(p.id)}
-                className="px-3 py-1.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
-              >
-                <span>Approve ₹{p.amount.toLocaleString('en-IN')} ({p.partnerName || 'Partner'})</span>
-              </button>
+            {allPendingPayouts.map(p => (
+              <div key={p.id} className="inline-flex items-center gap-1">
+                <button
+                  onClick={() => handleApprovePayout(p.id)}
+                  className="px-3 py-1.5 rounded-l-xl bg-black hover:bg-gray-800 text-[#CCFF00] text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <span>Approve ₹{p.amount.toLocaleString('en-IN')} ({p.partnerName || 'Partner'})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPayoutToReject({ id: p.id, partnerName: p.partnerName, amount: p.amount })}
+                  className="px-2.5 py-1.5 rounded-r-xl bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold transition-all cursor-pointer"
+                >
+                  Reject
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Partner Reported UTR Payment Claims Queue */}
+      {pendingUtrClaims.length > 0 && (
+        <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-col gap-3 shadow-xs">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold shrink-0">
+                <CreditCard size={18} />
+              </div>
+              <div>
+                <h4 className="text-xs font-bold text-indigo-950">
+                  {pendingUtrClaims.length} Client UTR Payment Claim{pendingUtrClaims.length > 1 ? 's' : ''} Pending Verification
+                </h4>
+                <span className="text-[11px] text-indigo-700 font-medium">
+                  Submitted via Partner Portal. Verifying credits the client payment &amp; unlocks partner commission.
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {pendingUtrClaims.map(claim => (
+              <div key={claim.utrId} className="p-3 rounded-xl bg-white border border-indigo-100 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-bold text-gray-900 truncate">{claim.clientName} <span className="text-gray-400 font-normal">via {claim.partnerName}</span></div>
+                  <div className="text-[11px] text-gray-600 font-mono">
+                    UTR: <strong>{claim.utrNumber}</strong> • ₹{claim.amount.toLocaleString('en-IN')} {claim.paymentDate ? `(${claim.paymentDate})` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleVerifyUtrClaim(claim, true)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                  >
+                    Verify Paid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleVerifyUtrClaim(claim, false)}
+                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold cursor-pointer"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
         </div>
@@ -522,6 +685,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         <AdminDemoQueueView
           demoRequests={store.demoBookingRequests || []}
           onUpdateDemo={store.updateDemoBookingRequest}
+          teamMembers={store.teamMembers}
         />
       )}
 
@@ -544,6 +708,45 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
 
       {adminSubTab === 'directory' && (
         <>
+      {/* Top Partner Performance Leaderboard */}
+      {store.partners.length > 0 && (() => {
+        const leaderboard = [...store.partners]
+          .map(p => {
+            const refs = store.partnerReferrals.filter(r => r.partnerId === p.id);
+            const rev = refs.reduce((s, r) => s + (r.totalPaid || 0), 0);
+            return { partner: p, deals: refs.length, revenue: rev };
+          })
+          .sort((a, b) => b.revenue - a.revenue || b.partner.totalEarnings - a.partner.totalEarnings)
+          .slice(0, 3);
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            {leaderboard.map((entry, idx) => (
+              <div
+                key={entry.partner.id}
+                onClick={() => setSelectedPartner(entry.partner)}
+                className="p-4 rounded-2xl bg-white border border-gray-200/80 shadow-xs hover:border-black/40 transition-all cursor-pointer flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-9 h-9 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${
+                    idx === 0 ? 'bg-black text-[#CCFF00]' : idx === 1 ? 'bg-indigo-100 text-indigo-800' : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    #{idx + 1}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-xs text-gray-900 truncate">{entry.partner.name}</div>
+                    <div className="text-[11px] text-gray-500">{entry.deals} deals • Earned ₹{entry.partner.totalEarnings.toLocaleString('en-IN')}</div>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-xs font-black text-emerald-700 tabular-nums">₹{entry.revenue.toLocaleString('en-IN')}</div>
+                  <div className="text-[10px] text-gray-400">Leaderboard</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
+
       {/* Filter and Search Bar */}
       <div className="p-4 rounded-2xl bg-white border border-gray-200/80 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative flex-1">
@@ -557,10 +760,11 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] uppercase text-gray-400 font-bold">Status:</span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[10px] uppercase text-gray-400 font-bold mr-1">Status:</span>
           {(['ALL', 'Active', 'Pending', 'Suspended'] as const).map(f => (
             <button
+              type="button"
               key={f}
               onClick={() => setStatusFilter(f)}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
@@ -580,7 +784,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-gray-100 bg-gray-50/70 text-gray-500 uppercase tracking-wider text-[10px] font-bold">
+              <tr className="border-b border-gray-100 bg-gray-50/70 text-gray-500 uppercase tracking-wider text-[10px] font-bold whitespace-nowrap">
                 <th className="py-3 px-4">Partner</th>
                 <th className="py-3 px-4">Referral Code</th>
                 <th className="py-3 px-4">Tier / Rate</th>
@@ -631,7 +835,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                         {(() => {
                           const partnerVol = store.partnerReferrals
                             .filter(r => r.partnerId === partner.id)
-                            .reduce((sum, r) => sum + (r.totalPaid || r.dealValue || 0), 0);
+                            .reduce((sum, r) => sum + (r.totalPaid || 0), 0);
                           const effective = getEffectivePartnerRate(partner, partnerVol);
                           
                           if (effective.isCustom) {
@@ -725,21 +929,46 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                           <button
                             onClick={() => handleOpenPayoutModal(partner)}
                             disabled={balanceDue <= 0}
-                            className="px-2.5 py-1 rounded-lg bg-black hover:bg-gray-800 text-[#CCFF00] text-[10px] font-bold uppercase transition-colors disabled:opacity-30 cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-black hover:bg-gray-800 text-[#CCFF00] text-[10px] font-bold uppercase transition-colors disabled:opacity-30 cursor-pointer whitespace-nowrap shrink-0"
                           >
                             Pay Cut
                           </button>
                           {canDeletePartner && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPartnerToDelete(partner);
-                              }}
-                              className="p-1.5 rounded-lg hover:bg-rose-50 text-gray-400 hover:text-rose-600 transition-colors cursor-pointer"
-                              title="Delete Partner (Super Admin)"
-                            >
-                              <Trash2 size={15} />
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingPartner(partner);
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 hover:text-black transition-colors cursor-pointer"
+                                title="Edit Partner Profile & Bank Details"
+                              >
+                                <Edit2 size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setResetPasswordPartner(partner);
+                                  setPartnerNewPassword('');
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-amber-50 text-gray-400 hover:text-amber-700 transition-colors cursor-pointer"
+                                title="Reset Partner Password"
+                              >
+                                <Key size={14} />
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPartnerToDelete(partner);
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-rose-50 text-gray-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                title="Delete Partner (Super Admin)"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </>
                           )}
                           <button
                             onClick={() => setSelectedPartner(partner)}
@@ -760,20 +989,14 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       </div>
 
       {/* Partner Detail Pop-up Modal */}
-      <AnimatePresence>
+      <NativeModal
+        isOpen={!!selectedPartner}
+        onClose={() => setSelectedPartner(null)}
+        titleId="partner-dossier-title"
+        className="bg-white w-full max-w-3xl max-h-[90dvh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
+      >
         {selectedPartner && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md"
-            onClick={() => setSelectedPartner(null)}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 14 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 14 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white w-full max-w-3xl max-h-[90vh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
-            >
+          <>
               {/* Modal Sticky Header */}
               <div className="p-5 sm:p-6 border-b border-gray-100 bg-white/95 backdrop-blur-md shrink-0 flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
@@ -781,16 +1004,41 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                     {selectedPartner.name.charAt(0)}
                   </div>
                   <div>
-                    <h2 className="text-xl font-bold text-gray-900">{selectedPartner.name}</h2>
+                    <h2 id="partner-dossier-title" className="text-xl font-bold text-gray-900">{selectedPartner.name}</h2>
                     <span className="text-xs text-gray-500">{selectedPartner.company || 'AGX Affiliate Partner'}</span>
                   </div>
                 </div>
-                <button
-                  onClick={() => setSelectedPartner(null)}
-                  className="p-2 rounded-xl hover:bg-gray-100 text-gray-400 hover:text-gray-900 cursor-pointer transition-colors"
-                >
-                  <X size={18} />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {canDeletePartner && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setEditingPartner(selectedPartner)}
+                        className="px-2.5 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit2 size={12} /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetPasswordPartner(selectedPartner);
+                          setPartnerNewPassword('');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Key size={12} /> Reset Password
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPartner(null)}
+                    aria-label="Close partner modal"
+                    className="p-2 rounded-xl hover:bg-gray-100 text-gray-400 hover:text-gray-900 cursor-pointer transition-colors"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
               </div>
 
               {/* Scrollable Modal Content */}
@@ -799,7 +1047,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                 {(() => {
                   const selectedPartnerVol = store.partnerReferrals
                     .filter(r => r.partnerId === selectedPartner.id)
-                    .reduce((sum, r) => sum + (r.totalPaid || r.dealValue || 0), 0);
+                    .reduce((sum, r) => sum + (r.totalPaid || 0), 0);
                   const effective = getEffectivePartnerRate(selectedPartner, selectedPartnerVol);
                   return (
                     <div className="space-y-3">
@@ -825,7 +1073,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                             {effective.isCustom ? <Zap size={20} className="fill-purple-600" /> : <Award size={20} />}
                           </div>
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-[10px] uppercase font-bold text-gray-400 font-mono">Commission Structure</span>
                               <span 
                                 className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase font-mono tracking-wider border ${
@@ -866,6 +1114,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                         </div>
 
                         <button
+                          type="button"
                           onClick={() => handleOpenRateModal(selectedPartner)}
                           className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-gray-200 hover:border-black text-gray-900 transition-all cursor-pointer shadow-2xs shrink-0 self-start sm:self-auto flex items-center gap-1.5 hover:bg-gray-50"
                           title="Configure commission rate or set fixed percentage"
@@ -920,18 +1169,18 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                 </div>
 
                 {/* Contact & Payment Info */}
-                <div className="p-4 rounded-2xl border border-gray-200 text-xs space-y-2">
-                  <div className="flex items-center gap-2 text-gray-600">
-                    <Mail size={14} /> <span>{selectedPartner.email}</span>
+                <div className="p-4 rounded-2xl bg-white border border-gray-200 text-xs space-y-2 shadow-2xs">
+                  <div className="flex items-center gap-2 text-gray-700">
+                    <Mail size={14} className="text-gray-400 shrink-0" /> <span>{selectedPartner.email}</span>
                   </div>
                   {selectedPartner.phone && (
-                    <div className="flex items-center gap-2 text-gray-600">
-                      <Phone size={14} /> <span>{selectedPartner.phone}</span>
+                    <div className="flex items-center gap-2 text-gray-700">
+                      <Phone size={14} className="text-gray-400 shrink-0" /> <span>{selectedPartner.phone}</span>
                     </div>
                   )}
                   {selectedPartner.payoutDetails?.upiId && (
                     <div className="flex items-center gap-2 text-gray-900">
-                      <CreditCard size={14} /> <span>UPI ID: <strong className="tracking-wide">{selectedPartner.payoutDetails.upiId}</strong></span>
+                      <CreditCard size={14} className="text-gray-500 shrink-0" /> <span>UPI ID: <strong className="tracking-wide">{selectedPartner.payoutDetails.upiId}</strong></span>
                     </div>
                   )}
                 </div>
@@ -1025,12 +1274,22 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                               </button>
                             )}
                             {p.status === 'Pending' && (
-                              <button
-                                onClick={() => handleApprovePayout(p.id)}
-                                className="px-2.5 py-1 bg-black text-[#CCFF00] hover:bg-gray-800 rounded-lg text-[10px] font-bold transition-colors cursor-pointer"
-                              >
-                                Approve & Pay
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApprovePayout(p.id)}
+                                  className="px-2.5 py-1 bg-black text-[#CCFF00] hover:bg-gray-800 rounded-lg text-[10px] font-bold transition-colors cursor-pointer"
+                                >
+                                  Approve & Pay
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPayoutToReject({ id: p.id, partnerName: selectedPartner?.name, amount: p.amount })}
+                                  className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-[10px] font-bold transition-colors cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>
@@ -1065,632 +1324,946 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
               </div>
 
               {/* Modal Sticky Footer */}
-              <div className="p-4 px-6 border-t border-gray-100 bg-gray-50/90 flex items-center justify-between gap-3 shrink-0">
+              <div className="p-4 px-6 border-t border-gray-100 bg-gray-50/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
                 <button
+                  type="button"
                   onClick={() => handleOpenPayoutModal(selectedPartner)}
                   className="px-5 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shadow-xs"
                 >
                   Record Commission Payout
                 </button>
                 <button
+                  type="button"
                   onClick={() => setSelectedPartner(null)}
                   className="px-5 py-2.5 rounded-xl bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold text-xs transition-colors cursor-pointer"
                 >
                   Close
                 </button>
               </div>
-            </motion.div>
-          </div>
+          </>
         )}
-      </AnimatePresence>
+      </NativeModal>
       </>
       )}
 
       {/* Modal 1: Onboard Partner */}
-      <AnimatePresence>
-        {isAddPartnerModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md p-6 rounded-3xl bg-white shadow-2xl border border-gray-200 space-y-4"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-bold text-gray-900">Onboard AGX Partner</h3>
-                <button onClick={() => setIsAddPartnerModalOpen(false)} className="text-gray-400 hover:text-gray-600">✕</button>
-              </div>
+      <NativeModal
+        isOpen={isAddPartnerModalOpen}
+        onClose={() => setIsAddPartnerModalOpen(false)}
+        titleId="onboard-partner-title"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto p-6 rounded-3xl bg-white shadow-2xl border border-gray-200 space-y-4"
+      >
+        <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+          <h3 id="onboard-partner-title" className="text-lg font-bold text-gray-900">Onboard AGX Partner</h3>
+          <button
+            type="button"
+            onClick={() => setIsAddPartnerModalOpen(false)}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+          >
+            <X size={16} />
+          </button>
+        </div>
 
-              <form onSubmit={handleAddPartner} className="space-y-3 text-xs">
+        <form onSubmit={handleAddPartner} className="space-y-3 text-xs">
+          <div>
+            <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Partner Full Name *</label>
+            <input
+              type="text"
+              required
+              value={addName}
+              onChange={(e) => setAddName(e.target.value)}
+              placeholder="e.g. Marcus Vance"
+              className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+            />
+          </div>
+
+          <div>
+            <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Email *</label>
+            <input
+              type="email"
+              required
+              value={addEmail}
+              onChange={(e) => setAddEmail(e.target.value)}
+              placeholder="partner@agency.com"
+              className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Agency / Company</label>
+              <input
+                type="text"
+                value={addCompany}
+                onChange={(e) => setAddCompany(e.target.value)}
+                placeholder="Vance Media"
+                className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Phone</label>
+              <input
+                type="tel"
+                value={addPhone}
+                onChange={(e) => setAddPhone(e.target.value)}
+                placeholder="+91 9876543210"
+                className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Commission Plan</label>
+              <CustomSelect
+                value={addIsCustomRate ? 'custom' : addCommissionRate}
+                onChange={(val) => {
+                  if (val === 'custom') {
+                    setAddIsCustomRate(true);
+                  } else {
+                    setAddIsCustomRate(false);
+                    setAddCommissionRate(val);
+                  }
+                }}
+                ariaLabel="Commission Plan"
+                triggerClassName="border-gray-300 p-2.5 text-xs"
+                options={[
+                  { value: '0.10', label: 'Dynamic Tiers (10% Starter)' },
+                  { value: '0.15', label: 'Dynamic Tiers (15% Base)' },
+                  { value: '0.20', label: 'Dynamic Tiers (20% Pro)' },
+                  { value: '0.25', label: 'Dynamic Tiers (25% Elite = 20% + 5%)' },
+                  { value: 'custom', label: '⚡ Custom Fixed % (Selective Partner)' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Payout Method</label>
+              <CustomSelect
+                value={addPayoutMethod}
+                onChange={(val) => setAddPayoutMethod(val as any)}
+                ariaLabel="Payout Method"
+                triggerClassName="border-gray-300 p-2.5 text-xs"
+                options={[
+                  { value: 'UPI', label: 'UPI' },
+                  { value: 'Bank Transfer', label: 'Bank Transfer' },
+                  { value: 'PayPal', label: 'PayPal' },
+                ]}
+              />
+            </div>
+          </div>
+
+          {addIsCustomRate && (
+            <div className="p-3 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-2">
+              <div className="flex items-center gap-1.5 text-purple-900 font-bold text-xs">
+                <Zap size={13} className="text-purple-600 fill-purple-600" />
+                <span>Custom Fixed Commission Percentage</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Partner Full Name *</label>
+                  <label className="text-[10px] font-bold uppercase text-purple-800 block mb-1">Fixed Rate (%) *</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      max="100"
+                      required
+                      value={addCustomRatePct}
+                      onChange={(e) => setAddCustomRatePct(e.target.value)}
+                      placeholder="e.g. 30"
+                      className="w-full p-2 rounded-xl border border-purple-300 bg-white outline-none focus:border-purple-600 font-bold text-xs tabular-nums pr-6"
+                    />
+                    <span className="absolute right-2.5 top-2 text-purple-600 font-bold text-xs">%</span>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-purple-800 block mb-1">Agreement Memo / Reason</label>
                   <input
                     type="text"
-                    required
-                    value={addName}
-                    onChange={(e) => setAddName(e.target.value)}
-                    placeholder="e.g. Marcus Vance"
-                    className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
+                    value={addCustomRateReason}
+                    onChange={(e) => setAddCustomRateReason(e.target.value)}
+                    placeholder="e.g. Strategic Channel VIP"
+                    className="w-full p-2 rounded-xl border border-purple-300 bg-white outline-none focus:border-purple-600 text-xs"
                   />
                 </div>
+              </div>
+            </div>
+          )}
 
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Email *</label>
-                  <input
-                    type="email"
-                    required
-                    value={addEmail}
-                    onChange={(e) => setAddEmail(e.target.value)}
-                    placeholder="partner@agency.com"
-                    className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                  />
-                </div>
+          {addPayoutMethod === 'UPI' && (
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">UPI ID</label>
+              <input
+                type="text"
+                value={addUpiId}
+                onChange={(e) => setAddUpiId(e.target.value)}
+                placeholder="e.g. name@okaxis"
+                className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+              />
+            </div>
+          )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Agency / Company</label>
-                    <input
-                      type="text"
-                      value={addCompany}
-                      onChange={(e) => setAddCompany(e.target.value)}
-                      placeholder="Vance Media"
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Phone</label>
-                    <input
-                      type="tel"
-                      value={addPhone}
-                      onChange={(e) => setAddPhone(e.target.value)}
-                      placeholder="+91 9876543210"
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                    />
-                  </div>
-                </div>
+          {addPayoutMethod === 'Bank Transfer' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-2xl bg-gray-50 border border-gray-200">
+              <div>
+                <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Bank Name</label>
+                <input
+                  type="text"
+                  value={addBankName}
+                  onChange={(e) => setAddBankName(e.target.value)}
+                  placeholder="e.g. HDFC Bank"
+                  className="w-full p-2 rounded-xl border border-gray-300 bg-white outline-none focus:border-black text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Account Holder Name</label>
+                <input
+                  type="text"
+                  value={addAccountName}
+                  onChange={(e) => setAddAccountName(e.target.value)}
+                  placeholder="Optional (defaults to Partner Name)"
+                  className="w-full p-2 rounded-xl border border-gray-300 bg-white outline-none focus:border-black text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Account Number</label>
+                <input
+                  type="text"
+                  value={addAccountNumber}
+                  onChange={(e) => setAddAccountNumber(e.target.value)}
+                  placeholder="e.g. 50100123456789"
+                  className="w-full p-2 rounded-xl border border-gray-300 bg-white outline-none focus:border-black font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">IFSC Code</label>
+                <input
+                  type="text"
+                  value={addIfsc}
+                  onChange={(e) => setAddIfsc(e.target.value.toUpperCase())}
+                  placeholder="e.g. HDFC0001234"
+                  className="w-full p-2 rounded-xl border border-gray-300 bg-white outline-none focus:border-black font-mono text-xs"
+                />
+              </div>
+            </div>
+          )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Commission Plan</label>
-                    <select
-                      value={addIsCustomRate ? 'custom' : addCommissionRate}
-                      onChange={(e) => {
-                        if (e.target.value === 'custom') {
-                          setAddIsCustomRate(true);
-                        } else {
-                          setAddIsCustomRate(false);
-                          setAddCommissionRate(e.target.value);
-                        }
-                      }}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black text-xs"
-                    >
-                      <option value="0.10">Dynamic Tiers (10% Starter)</option>
-                      <option value="0.15">Dynamic Tiers (15% Base)</option>
-                      <option value="0.20">Dynamic Tiers (20% Pro)</option>
-                      <option value="0.25">Dynamic Tiers (25% Elite = 20% + 5%)</option>
-                      <option value="custom">⚡ Custom Fixed % (Selective Partner)</option>
-                    </select>
-                  </div>
+          {addPayoutMethod === 'PayPal' && (
+            <div>
+              <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">PayPal Email</label>
+              <input
+                type="email"
+                value={addPaypalEmail}
+                onChange={(e) => setAddPaypalEmail(e.target.value)}
+                placeholder="e.g. billing@partneragency.com"
+                className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+              />
+            </div>
+          )}
 
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Payout Method</label>
-                    <select
-                      value={addPayoutMethod}
-                      onChange={(e) => setAddPayoutMethod(e.target.value as any)}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black text-xs"
-                    >
-                      <option value="UPI">UPI</option>
-                      <option value="Bank Transfer">Bank Transfer</option>
-                      <option value="PayPal">PayPal</option>
-                    </select>
-                  </div>
-                </div>
-
-                {addIsCustomRate && (
-                  <div className="p-3 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-2">
-                    <div className="flex items-center gap-1.5 text-purple-900 font-bold text-xs">
-                      <Zap size={13} className="text-purple-600 fill-purple-600" />
-                      <span>Custom Fixed Commission Percentage</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-purple-800 block mb-1">Fixed Rate (%) *</label>
-                        <div className="relative">
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0.1"
-                            max="100"
-                            required
-                            value={addCustomRatePct}
-                            onChange={(e) => setAddCustomRatePct(e.target.value)}
-                            placeholder="e.g. 30"
-                            className="w-full p-2 rounded-xl border border-purple-300 bg-white focus:outline-none focus:border-purple-600 font-bold text-xs tabular-nums pr-6"
-                          />
-                          <span className="absolute right-2.5 top-2 text-purple-600 font-bold text-xs">%</span>
-                        </div>
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-purple-800 block mb-1">Agreement Memo / Reason</label>
-                        <input
-                          type="text"
-                          value={addCustomRateReason}
-                          onChange={(e) => setAddCustomRateReason(e.target.value)}
-                          placeholder="e.g. Strategic Channel VIP"
-                          className="w-full p-2 rounded-xl border border-purple-300 bg-white focus:outline-none focus:border-purple-600 text-xs"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {addPayoutMethod === 'UPI' && (
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">UPI ID</label>
-                    <input
-                      type="text"
-                      value={addUpiId}
-                      onChange={(e) => setAddUpiId(e.target.value)}
-                      placeholder="e.g. name@okaxis"
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                    />
-                  </div>
-                )}
-
-                <div className="flex gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsAddPartnerModalOpen(false)}
-                    className="flex-1 py-2.5 rounded-xl bg-gray-100 font-bold text-gray-700"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-2.5 rounded-xl bg-black text-[#CCFF00] font-bold uppercase tracking-wider"
-                  >
-                    Create Partner
-                  </button>
-                </div>
-              </form>
-            </motion.div>
+          <div className="flex flex-col-reverse sm:flex-row gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setIsAddPartnerModalOpen(false)}
+              className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="flex-1 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] font-bold uppercase tracking-wider cursor-pointer"
+            >
+              Create Partner
+            </button>
           </div>
-        )}
-      </AnimatePresence>
+        </form>
+      </NativeModal>
 
       {/* Modal 2: Disburse Payout */}
-      <AnimatePresence>
-        {isPayoutModalOpen && payoutTargetPartner && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md p-6 rounded-3xl bg-white shadow-2xl border border-gray-200 space-y-4"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-lg font-bold text-gray-900">Record Partner Payout</h3>
-                  <span className="text-xs text-gray-500">Disbursing to {payoutTargetPartner.name}</span>
-                </div>
-                <button onClick={() => setIsPayoutModalOpen(false)} className="text-gray-400 hover:text-gray-600">✕</button>
+      <NativeModal
+        isOpen={isPayoutModalOpen && !!payoutTargetPartner}
+        onClose={() => setIsPayoutModalOpen(false)}
+        titleId="record-payout-title"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto p-6 rounded-3xl bg-white shadow-2xl border border-gray-200 space-y-4"
+      >
+        {payoutTargetPartner && (
+          <>
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div>
+                <h3 id="record-payout-title" className="text-lg font-bold text-gray-900">Record Partner Payout</h3>
+                <span className="text-xs text-gray-500">Disbursing to {payoutTargetPartner.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPayoutModalOpen(false)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleExecutePayout} className="space-y-3 text-xs">
+              <div>
+                <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Payout Amount (₹) *</label>
+                <input
+                  type="number"
+                  required
+                  value={payoutAmount}
+                  onChange={(e) => setPayoutAmount(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black font-bold tabular-nums"
+                />
               </div>
 
-              <form onSubmit={handleExecutePayout} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Payout Amount (₹) *</label>
+                  <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Payment Method</label>
+                  <CustomSelect
+                    value={payoutMethod}
+                    onChange={(val) => setPayoutMethod(val)}
+                    ariaLabel="Payment Method"
+                    triggerClassName="border-gray-300 p-2.5 text-xs"
+                    options={[
+                      { value: 'UPI', label: 'UPI' },
+                      { value: 'Bank Transfer', label: 'Bank Transfer / IMPS' },
+                      { value: 'PayPal', label: 'PayPal' },
+                      { value: 'Cash', label: 'Cash / Other' },
+                    ]}
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">UTR / Ref Number</label>
                   <input
-                    type="number"
-                    required
-                    value={payoutAmount}
-                    onChange={(e) => setPayoutAmount(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black font-bold tabular-nums"
+                    type="text"
+                    value={payoutTxRef}
+                    onChange={(e) => setPayoutTxRef(e.target.value)}
+                    placeholder="e.g. UTR-491028"
+                    className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
                   />
                 </div>
+              </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Payment Method</label>
-                    <select
-                      value={payoutMethod}
-                      onChange={(e) => setPayoutMethod(e.target.value)}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                    >
-                      <option value="UPI">UPI</option>
-                      <option value="Bank Transfer">Bank Transfer / IMPS</option>
-                      <option value="PayPal">PayPal</option>
-                      <option value="Cash">Cash / Other</option>
-                    </select>
-                  </div>
+              <div>
+                <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Disbursement Notes</label>
+                <textarea
+                  rows={2}
+                  value={payoutNotes}
+                  onChange={(e) => setPayoutNotes(e.target.value)}
+                  placeholder="Milestone commission settlement..."
+                  className="w-full p-2.5 rounded-xl border border-gray-300 outline-none focus:border-black"
+                />
+              </div>
 
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">UTR / Ref Number</label>
-                    <input
-                      type="text"
-                      value={payoutTxRef}
-                      onChange={(e) => setPayoutTxRef(e.target.value)}
-                      placeholder="e.g. UTR-491028"
-                      className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">Disbursement Notes</label>
-                  <textarea
-                    rows={2}
-                    value={payoutNotes}
-                    onChange={(e) => setPayoutNotes(e.target.value)}
-                    placeholder="Milestone commission settlement..."
-                    className="w-full p-2.5 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-                  />
-                </div>
-
-                <div className="flex gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsPayoutModalOpen(false)}
-                    className="flex-1 py-2.5 rounded-xl bg-gray-100 font-bold text-gray-700"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-2.5 rounded-xl bg-black text-[#CCFF00] font-bold uppercase tracking-wider"
-                  >
-                    Confirm Payout
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Modal 3: Configure Commission Rate (Tier vs Custom Fixed %) */}
-      <AnimatePresence>
-        {isRateModalOpen && rateTargetPartner && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg p-6 sm:p-7 rounded-3xl bg-white shadow-2xl border border-gray-200 space-y-5"
-            >
-              {/* Modal Header */}
-              <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center ${
-                    editRateMode === 'custom' ? 'bg-purple-100 text-purple-700' : 'bg-black text-[#CCFF00]'
-                  }`}>
-                    {editRateMode === 'custom' ? <Zap size={20} className="fill-purple-600" /> : <Award size={20} />}
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-gray-900">Configure Commission Rate</h3>
-                    <span className="text-xs text-gray-500">{rateTargetPartner.name} · {rateTargetPartner.company || rateTargetPartner.email}</span>
-                  </div>
-                </div>
+              <div className="flex flex-col-reverse sm:flex-row gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsRateModalOpen(false)}
-                  className="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-700 flex items-center justify-center transition-colors"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <form onSubmit={handleSaveRateConfiguration} className="space-y-4 text-xs">
-                {/* Plan Mode Selection: Dynamic Tiers vs Custom Fixed */}
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
-                    Commission Model
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {/* Mode 1: Dynamic Monthly Tiers */}
-                    <button
-                      type="button"
-                      onClick={() => setEditRateMode('tier')}
-                      className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer relative ${
-                        editRateMode === 'tier'
-                          ? 'bg-gray-50 border-black ring-2 ring-black/10 shadow-xs'
-                          : 'bg-white border-gray-200 hover:border-gray-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-gray-900 text-xs">Dynamic Tiers</span>
-                        {editRateMode === 'tier' && (
-                          <span className="w-2 h-2 rounded-full bg-black shrink-0" />
-                        )}
-                      </div>
-                      <p className="text-[11px] text-gray-500 mt-1 leading-snug">
-                        10% → 15% → 20% → 25% scale based on monthly business closed.
-                      </p>
-                    </button>
-
-                    {/* Mode 2: Custom Fixed Percentage */}
-                    <button
-                      type="button"
-                      onClick={() => setEditRateMode('custom')}
-                      className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer relative ${
-                        editRateMode === 'custom'
-                          ? 'bg-purple-50/80 border-purple-600 ring-2 ring-purple-500/20 shadow-xs'
-                          : 'bg-white border-gray-200 hover:border-purple-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-purple-900 text-xs flex items-center gap-1">
-                          <Zap size={13} className="text-purple-600 fill-purple-600" />
-                          Custom Fixed %
-                        </span>
-                        {editRateMode === 'custom' && (
-                          <span className="w-2 h-2 rounded-full bg-purple-600 shrink-0" />
-                        )}
-                      </div>
-                      <p className="text-[11px] text-purple-700/80 mt-1 leading-snug">
-                        Guaranteed fixed cut on all deals. Bypasses volume tiers.
-                      </p>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Sub-panel 1: Dynamic Tiers Options */}
-                {editRateMode === 'tier' && (
-                  <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200/80 space-y-3">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">
-                        Default Base Tier
-                      </label>
-                      <select
-                        value={editTierRate}
-                        onChange={(e) => setEditTierRate(parseFloat(e.target.value))}
-                        className="w-full p-2.5 rounded-xl border border-gray-300 bg-white font-medium text-xs focus:outline-none focus:border-black"
-                      >
-                        <option value="0.10">Starter Tier (10% standard • Up to ₹2.5L business)</option>
-                        <option value="0.15">Base Tier (15% standard • ₹2.5L — ₹4.0L business)</option>
-                        <option value="0.20">Pro Tier (20% standard • ₹4.0L — ₹12.0L business)</option>
-                        <option value="0.25">Elite Bonus Tier (25% Total = 20% Base + 5% Bonus • &gt; ₹12.0L business)</option>
-                      </select>
-                    </div>
-
-                    <div className="p-2.5 rounded-xl bg-white border border-gray-200 text-[11px] text-gray-600 leading-relaxed">
-                      💡 <strong>Flexible Automatic Progression:</strong> When the partner brings client deals, their monthly volume automatically upgrades them across the tiers. All business in that month is paid out at the highest qualified rate.
-                    </div>
-                  </div>
-                )}
-
-                {/* Sub-panel 2: Custom Fixed Percentage Options */}
-                {editRateMode === 'custom' && (
-                  <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-3.5">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase text-purple-900 block mb-1.5">
-                        Fixed Commission Percentage *
-                      </label>
-
-                      {/* Quick Presets */}
-                      <div className="flex flex-wrap gap-1.5 mb-2.5">
-                        {['10', '15', '18', '20', '22.5', '25', '30', '35', '40', '50'].map(pct => (
-                          <button
-                            key={pct}
-                            type="button"
-                            onClick={() => setEditCustomRatePct(pct)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono transition-all cursor-pointer ${
-                              editCustomRatePct === pct
-                                ? 'bg-purple-700 text-white shadow-xs'
-                                : 'bg-white text-purple-900 border border-purple-200 hover:border-purple-400'
-                            }`}
-                          >
-                            {pct}%
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Percentage Input */}
-                      <div className="relative">
-                        <input
-                          type="number"
-                          step="0.1"
-                          min="0.1"
-                          max="100"
-                          required
-                          value={editCustomRatePct}
-                          onChange={(e) => setEditCustomRatePct(e.target.value)}
-                          placeholder="e.g. 30"
-                          className="w-full p-2.5 rounded-xl border border-purple-300 bg-white font-mono font-black text-sm text-purple-950 focus:outline-none focus:border-purple-700 pr-8"
-                        />
-                        <span className="absolute right-3 top-2.5 text-purple-600 font-black text-sm">%</span>
-                      </div>
-                    </div>
-
-                    {/* Simulation Preview */}
-                    {(() => {
-                      const numPct = parseFloat(editCustomRatePct) || 0;
-                      const exampleDeal = 500000;
-                      const exampleCut = Math.round(exampleDeal * (numPct / 100));
-                      return (
-                        <div className="p-2.5 rounded-xl bg-white border border-purple-200 flex items-center justify-between text-xs">
-                          <div>
-                            <span className="text-[10px] text-gray-400 font-bold uppercase block">Deal Example (₹5,00,000)</span>
-                            <span className="text-purple-950 font-extrabold font-mono text-sm">
-                              ₹{exampleCut.toLocaleString('en-IN')} Take-Home
-                            </span>
-                          </div>
-                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px] font-mono font-bold">
-                            Guaranteed {numPct}%
-                          </span>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Agreement Memo / Reason */}
-                    <div>
-                      <label className="text-[10px] font-bold uppercase text-purple-900 block mb-1">
-                        Agreement Note / Audit Memo
-                      </label>
-                      <input
-                        type="text"
-                        value={editCustomRateReason}
-                        onChange={(e) => setEditCustomRateReason(e.target.value)}
-                        placeholder="e.g. Strategic Channel VIP / Enterprise closer pre-agreed cut"
-                        className="w-full p-2.5 rounded-xl border border-purple-300 bg-white text-xs focus:outline-none focus:border-purple-700"
-                      />
-                      <span className="text-[10px] text-purple-700/70 block mt-1">
-                        Visible on partner profile and ledger audit trails.
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Modal Actions */}
-                <div className="flex gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsRateModalOpen(false)}
-                    className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] font-bold uppercase tracking-wider transition-all shadow-sm"
-                  >
-                    Save Rate Settings
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Modal 4: Superadmin Delete Partner Confirmation Modal */}
-      <AnimatePresence>
-        {partnerToDelete && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-gray-200 relative overflow-hidden"
-            >
-              {/* Red warning header bar */}
-              <div className="h-1.5 bg-gradient-to-r from-rose-500 via-rose-600 to-amber-500 absolute top-0 left-0 right-0" />
-
-              <div className="flex items-start gap-3.5 mb-4 mt-1">
-                <div className="w-11 h-11 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                  <Trash2 size={22} />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                    Decommission Partner Account
-                    <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-mono font-bold uppercase">
-                      Super Admin Authority
-                    </span>
-                  </h3>
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    Confirm deletion of partner profile from active directory.
-                  </p>
-                </div>
-              </div>
-
-              {/* Partner Card Summary */}
-              <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 mb-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-black text-[#CCFF00] flex items-center justify-center font-bold text-xs">
-                      {partnerToDelete.name.charAt(0)}
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-gray-900">{partnerToDelete.name}</p>
-                      <p className="text-[11px] text-gray-500">{partnerToDelete.company || 'Independent Partner'} • {partnerToDelete.email}</p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-mono font-bold bg-white px-2 py-1 rounded border border-gray-200 text-gray-700">
-                    {partnerToDelete.referralCode}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-gray-200/60 text-center">
-                  <div className="bg-white p-2 rounded-lg border border-gray-100">
-                    <p className="text-[10px] uppercase font-bold text-gray-400">Deals Brought</p>
-                    <p className="text-xs font-bold text-gray-800 mt-0.5">
-                      {store.partnerReferrals.filter(r => r.partnerId === partnerToDelete.id).length} deals
-                    </p>
-                  </div>
-                  <div className="bg-white p-2 rounded-lg border border-gray-100">
-                    <p className="text-[10px] uppercase font-bold text-gray-400">Total Earned</p>
-                    <p className="text-xs font-bold text-emerald-700 font-mono mt-0.5">
-                      ₹{(partnerToDelete.totalEarnings || 0).toLocaleString('en-IN')}
-                    </p>
-                  </div>
-                  <div className="bg-white p-2 rounded-lg border border-gray-100">
-                    <p className="text-[10px] uppercase font-bold text-gray-400">Balance Due</p>
-                    <p className={`text-xs font-bold font-mono mt-0.5 ${
-                      ((partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)) > 0
-                        ? 'text-rose-600'
-                        : 'text-gray-600'
-                    }`}>
-                      ₹{Math.max(0, (partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)).toLocaleString('en-IN')}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Outstanding balance warning if balanceDue > 0 */}
-              {((partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)) > 0 && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 mb-4 flex items-start gap-2.5">
-                  <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
-                  <div className="text-xs leading-relaxed">
-                    <span className="font-bold">Outstanding Commission Balance Warning:</span> This partner has an unsettled commission balance of <span className="font-bold font-mono text-amber-950">₹{((partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)).toLocaleString('en-IN')}</span>. Deleting will remove them from the active dashboard, but past payout ledgers remain saved for legal and tax compliance.
-                  </div>
-                </div>
-              )}
-
-              {/* Logical safety safeguards notice */}
-              <div className="p-3 rounded-xl bg-gray-50 border border-gray-200/60 mb-5 text-[11px] text-gray-600 space-y-1">
-                <p className="font-semibold text-gray-700 flex items-center gap-1.5">
-                  <Shield size={13} className="text-emerald-600" />
-                  Enterprise Data Integrity Rules Applied:
-                </p>
-                <ul className="list-disc list-inside space-y-0.5 text-gray-500 pl-1">
-                  <li>Referral clients, deals, and invoices linked to this code are preserved.</li>
-                  <li>Soft-deleted in Hostinger MySQL with timestamped audit trail.</li>
-                  <li>Partner will no longer be able to log in to the Partner Portal.</li>
-                </ul>
-              </div>
-
-              {/* Modal Buttons */}
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  disabled={isDeletingPartner}
-                  onClick={() => setPartnerToDelete(null)}
-                  className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                  onClick={() => setIsPayoutModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
-                  type="button"
-                  disabled={isDeletingPartner}
-                  onClick={handleConfirmDelete}
-                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs uppercase tracking-wider transition-all flex items-center gap-2 cursor-pointer shadow-sm hover:shadow-rose-600/20 disabled:opacity-50"
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] font-bold uppercase tracking-wider cursor-pointer"
                 >
-                  {isDeletingPartner ? (
-                    <>
-                      <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>Deleting...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 size={14} />
-                      <span>Confirm & Delete Partner</span>
-                    </>
-                  )}
+                  Confirm Payout
                 </button>
               </div>
-            </motion.div>
-          </div>
+            </form>
+          </>
         )}
-      </AnimatePresence>
+      </NativeModal>
+
+      {/* Modal 3: Configure Commission Rate (Tier vs Custom Fixed %) */}
+      <NativeModal
+        isOpen={isRateModalOpen && !!rateTargetPartner}
+        onClose={() => setIsRateModalOpen(false)}
+        titleId="configure-rate-title"
+        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto p-6 sm:p-7 rounded-3xl bg-white shadow-2xl border border-gray-200 space-y-5"
+      >
+        {rateTargetPartner && (
+          <>
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                  editRateMode === 'custom' ? 'bg-purple-100 text-purple-700' : 'bg-black text-[#CCFF00]'
+                }`}>
+                  {editRateMode === 'custom' ? <Zap size={20} className="fill-purple-600" /> : <Award size={20} />}
+                </div>
+                <div>
+                  <h3 id="configure-rate-title" className="text-base font-bold text-gray-900">Configure Commission Rate</h3>
+                  <span className="text-xs text-gray-500">{rateTargetPartner.name} · {rateTargetPartner.company || rateTargetPartner.email}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRateModalOpen(false)}
+                aria-label="Close modal"
+                className="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRateConfiguration} className="space-y-4 text-xs">
+              {/* Plan Mode Selection: Dynamic Tiers vs Custom Fixed */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+                  Commission Model
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {/* Mode 1: Dynamic Monthly Tiers */}
+                  <button
+                    type="button"
+                    onClick={() => setEditRateMode('tier')}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer relative ${
+                      editRateMode === 'tier'
+                        ? 'bg-gray-50 border-black ring-2 ring-black/10 shadow-sm'
+                        : 'bg-white border-gray-200 hover:border-gray-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-gray-900 text-xs">Dynamic Tiers</span>
+                      {editRateMode === 'tier' && (
+                        <span className="w-2 h-2 rounded-full bg-black shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[11px] text-gray-500 mt-1 leading-snug">
+                      10% → 15% → 20% → 25% scale based on monthly business closed.
+                    </p>
+                  </button>
+
+                  {/* Mode 2: Custom Fixed Percentage */}
+                  <button
+                    type="button"
+                    onClick={() => setEditRateMode('custom')}
+                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer relative ${
+                      editRateMode === 'custom'
+                        ? 'bg-purple-50/80 border-purple-600 ring-2 ring-purple-500/20 shadow-sm'
+                        : 'bg-white border-gray-200 hover:border-purple-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-purple-900 text-xs flex items-center gap-1">
+                        <Zap size={13} className="text-purple-600 fill-purple-600" />
+                        Custom Fixed %
+                      </span>
+                      {editRateMode === 'custom' && (
+                        <span className="w-2 h-2 rounded-full bg-purple-600 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[11px] text-purple-700/80 mt-1 leading-snug">
+                      Guaranteed fixed cut on all deals. Bypasses volume tiers.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* Sub-panel 1: Dynamic Tiers Options */}
+              {editRateMode === 'tier' && (
+                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200/80 space-y-3">
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-gray-600 block mb-1">
+                      Default Base Tier
+                    </label>
+                    <CustomSelect
+                      value={String(editTierRate)}
+                      onChange={(val) => setEditTierRate(parseFloat(val))}
+                      ariaLabel="Default Base Tier"
+                      triggerClassName="border-gray-300 bg-white font-medium text-xs p-2.5"
+                      options={[
+                        { value: '0.1', label: 'Starter Tier (10% standard • Up to ₹2.5L business)' },
+                        { value: '0.15', label: 'Base Tier (15% standard • ₹2.5L — ₹4.0L business)' },
+                        { value: '0.2', label: 'Pro Tier (20% standard • ₹4.0L — ₹12.0L business)' },
+                        { value: '0.25', label: 'Elite Bonus Tier (25% Total = 20% Base + 5% Bonus • > ₹12.0L business)' },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-white border border-gray-200 text-[11px] text-gray-600 leading-relaxed">
+                    💡 <strong>Flexible Automatic Progression:</strong> When the partner brings client deals, their monthly volume automatically upgrades them across the tiers. All business in that month is paid out at the highest qualified rate.
+                  </div>
+                </div>
+              )}
+
+              {/* Sub-panel 2: Custom Fixed Percentage Options */}
+              {editRateMode === 'custom' && (
+                <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-3.5">
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-purple-900 block mb-1.5">
+                      Fixed Commission Percentage *
+                    </label>
+
+                    {/* Quick Presets */}
+                    <div className="flex flex-wrap gap-1.5 mb-2.5">
+                      {['10', '15', '18', '20', '22.5', '25', '30', '35', '40', '50'].map(pct => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setEditCustomRatePct(pct)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono transition-all cursor-pointer ${
+                            editCustomRatePct === pct
+                              ? 'bg-purple-700 text-white shadow-sm'
+                              : 'bg-white text-purple-900 border border-purple-200 hover:border-purple-400'
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Percentage Input */}
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        max="100"
+                        required
+                        value={editCustomRatePct}
+                        onChange={(e) => setEditCustomRatePct(e.target.value)}
+                        placeholder="e.g. 30"
+                        className="w-full p-2.5 rounded-xl border border-purple-300 bg-white font-mono font-black text-sm text-purple-950 outline-none focus:border-purple-700 pr-8"
+                      />
+                      <span className="absolute right-3 top-2.5 text-purple-600 font-black text-sm">%</span>
+                    </div>
+                  </div>
+
+                  {/* Simulation Preview */}
+                  {(() => {
+                    const numPct = parseFloat(editCustomRatePct) || 0;
+                    const exampleDeal = 500000;
+                    const exampleCut = Math.round(exampleDeal * (numPct / 100));
+                    return (
+                      <div className="p-2.5 rounded-xl bg-white border border-purple-200 flex items-center justify-between text-xs">
+                        <div>
+                          <span className="text-[10px] text-gray-400 font-bold uppercase block">Deal Example (₹5,00,000)</span>
+                          <span className="text-purple-950 font-extrabold font-mono text-sm">
+                            ₹{exampleCut.toLocaleString('en-IN')} Take-Home
+                          </span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[10px] font-mono font-bold">
+                          Guaranteed {numPct}%
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Agreement Memo / Reason */}
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-purple-900 block mb-1">
+                      Agreement Note / Audit Memo
+                    </label>
+                    <input
+                      type="text"
+                      value={editCustomRateReason}
+                      onChange={(e) => setEditCustomRateReason(e.target.value)}
+                      placeholder="e.g. Strategic Channel VIP / Enterprise closer pre-agreed cut"
+                      className="w-full p-2.5 rounded-xl border border-purple-300 bg-white text-xs outline-none focus:border-purple-700"
+                    />
+                    <span className="text-[10px] text-purple-700/70 block mt-1">
+                      Visible on partner profile and ledger audit trails.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Modal Actions */}
+              <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsRateModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-black hover:bg-gray-800 text-[#CCFF00] font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer"
+                >
+                  Save Rate Settings
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+      </NativeModal>
+
+      {/* Modal 4: Superadmin Delete Partner Confirmation Modal */}
+      <NativeModal
+        isOpen={!!partnerToDelete}
+        onClose={() => { if (!isDeletingPartner) setPartnerToDelete(null); }}
+        disableDismiss={isDeletingPartner}
+        titleId="decommission-partner-title"
+        className="bg-white rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-6 shadow-2xl border border-gray-200 relative"
+      >
+        {partnerToDelete && (
+          <>
+            {/* Red warning header bar */}
+            <div className="h-1.5 bg-gradient-to-r from-rose-500 via-rose-600 to-amber-500 absolute top-0 left-0 right-0" />
+
+            <div className="flex items-start gap-3.5 mb-4 mt-1">
+              <div className="w-11 h-11 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 size={22} />
+              </div>
+              <div>
+                <h3 id="decommission-partner-title" className="text-base font-bold text-gray-900 flex items-center gap-2 flex-wrap">
+                  Decommission Partner Account
+                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-mono font-bold uppercase">
+                    Super Admin Authority
+                  </span>
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Confirm deletion of partner profile from active directory.
+                </p>
+              </div>
+            </div>
+
+            {/* Partner Card Summary */}
+            <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200/80 mb-4 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-full bg-black text-[#CCFF00] flex items-center justify-center font-bold text-xs shrink-0">
+                    {partnerToDelete.name.charAt(0)}
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-gray-900">{partnerToDelete.name}</p>
+                    <p className="text-[11px] text-gray-500">{partnerToDelete.company || 'Independent Partner'} • {partnerToDelete.email}</p>
+                  </div>
+                </div>
+                <span className="text-[11px] font-mono font-bold bg-white px-2 py-1 rounded border border-gray-200 text-gray-700">
+                  {partnerToDelete.referralCode}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-gray-200/60 text-center">
+                <div className="bg-white p-2 rounded-lg border border-gray-100">
+                  <p className="text-[10px] uppercase font-bold text-gray-400">Deals Brought</p>
+                  <p className="text-xs font-bold text-gray-800 mt-0.5">
+                    {store.partnerReferrals.filter(r => r.partnerId === partnerToDelete.id).length} deals
+                  </p>
+                </div>
+                <div className="bg-white p-2 rounded-lg border border-gray-100">
+                  <p className="text-[10px] uppercase font-bold text-gray-400">Total Earned</p>
+                  <p className="text-xs font-bold text-emerald-700 font-mono mt-0.5">
+                    ₹{(partnerToDelete.totalEarnings || 0).toLocaleString('en-IN')}
+                  </p>
+                </div>
+                <div className="bg-white p-2 rounded-lg border border-gray-100">
+                  <p className="text-[10px] uppercase font-bold text-gray-400">Balance Due</p>
+                  <p className={`text-xs font-bold font-mono mt-0.5 ${
+                    ((partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)) > 0
+                      ? 'text-rose-600'
+                      : 'text-gray-600'
+                  }`}>
+                    ₹{Math.max(0, (partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)).toLocaleString('en-IN')}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Outstanding balance warning if balanceDue > 0 */}
+            {((partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)) > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 mb-4 flex items-start gap-2.5">
+                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed">
+                  <span className="font-bold">Outstanding Commission Balance Warning:</span> This partner has an unsettled commission balance of <span className="font-bold font-mono text-amber-950">₹{((partnerToDelete.totalEarnings || 0) - (partnerToDelete.paidEarnings || 0)).toLocaleString('en-IN')}</span>. Deleting will remove them from the active dashboard, but past payout ledgers remain saved for legal and tax compliance.
+                </div>
+              </div>
+            )}
+
+            {/* Logical safety safeguards notice */}
+            <div className="p-3 rounded-xl bg-gray-50 border border-gray-200/60 mb-5 text-[11px] text-gray-600 space-y-1">
+              <p className="font-semibold text-gray-700 flex items-center gap-1.5">
+                <Shield size={13} className="text-emerald-600" />
+                Enterprise Data Integrity Rules Applied:
+              </p>
+              <ul className="list-disc list-inside space-y-0.5 text-gray-500 pl-1">
+                <li>Referral clients, deals, and invoices linked to this code are preserved.</li>
+                <li>Soft-deleted in Hostinger MySQL with timestamped audit trail.</li>
+                <li>Partner will no longer be able to log in to the Partner Portal.</li>
+              </ul>
+            </div>
+
+            {/* Modal Buttons */}
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingPartner}
+                onClick={() => setPartnerToDelete(null)}
+                className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingPartner}
+                onClick={handleConfirmDelete}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm hover:shadow-rose-600/20 disabled:opacity-50"
+              >
+                {isDeletingPartner ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} />
+                    <span>Confirm & Delete Partner</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </>
+        )}
+      </NativeModal>
+
+      <ConfirmDialog
+        isOpen={!!payoutToApprove}
+        onClose={() => setPayoutToApprove(null)}
+        onConfirm={(utr) => confirmApprovePayout(utr)}
+        title="Approve & Disburse Partner Payout"
+        description="Enter the bank / UPI transaction reference (UTR, NEFT, or IMPS Ref) to mark this commission payout as settled."
+        confirmLabel="Approve & Disburse"
+        tone="primary"
+        theme="light"
+        inputConfig={{
+          label: 'Transaction Reference (UTR / NEFT / IMPS)',
+          placeholder: 'e.g. UTR-491028',
+          initialValue: payoutToApprove?.defaultUtr || '',
+          required: true,
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={!!payoutToReject}
+        onClose={() => setPayoutToReject(null)}
+        onConfirm={(reason) => {
+          if (payoutToReject) {
+            store.rejectPartnerPayout(payoutToReject.id, (reason || '').trim() || 'Rejected by finance team');
+            setPayoutToReject(null);
+          }
+        }}
+        title="Reject Partner Payout Request"
+        description={`Reject withdrawal request of ₹${(payoutToReject?.amount || 0).toLocaleString('en-IN')} from ${payoutToReject?.partnerName || 'Partner'} and unlock the balance back into their wallet?`}
+        confirmLabel="Reject Request"
+        tone="danger"
+        theme="light"
+        inputConfig={{
+          label: 'Rejection Reason',
+          placeholder: 'e.g. Incorrect PAN details or awaiting client realization',
+          initialValue: '',
+          required: true,
+        }}
+      />
+
+      {/* Edit Partner Modal */}
+      <NativeModal
+        isOpen={Boolean(editingPartner)}
+        onClose={() => setEditingPartner(null)}
+        titleId="edit-partner-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        {editingPartner && (
+          <>
+            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+              <h3 id="edit-partner-modal-title" className="font-extrabold text-lg text-gray-900">Edit Partner Profile &amp; Payouts</h3>
+              <button type="button" aria-label="Close modal" onClick={() => setEditingPartner(null)} className="p-1.5 rounded-lg text-gray-400 hover:text-black cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                store.updatePartner(editingPartner.id, {
+                  name: editingPartner.name,
+                  email: editingPartner.email,
+                  company: editingPartner.company,
+                  phone: editingPartner.phone,
+                  status: editingPartner.status,
+                  payoutMethod: editingPartner.payoutMethod,
+                  payoutDetails: editingPartner.payoutDetails,
+                  notes: editingPartner.notes
+                });
+                setEditingPartner(null);
+              }}
+              className="space-y-4 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Full Name *</label>
+                  <input type="text" required value={editingPartner.name} onChange={(e) => setEditingPartner({ ...editingPartner, name: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Email *</label>
+                  <input type="email" required value={editingPartner.email} onChange={(e) => setEditingPartner({ ...editingPartner, email: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Company</label>
+                  <input type="text" value={editingPartner.company || ''} onChange={(e) => setEditingPartner({ ...editingPartner, company: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Phone</label>
+                  <input type="text" value={editingPartner.phone || ''} onChange={(e) => setEditingPartner({ ...editingPartner, phone: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Status</label>
+                  <CustomSelect
+                    ariaLabel="Partner Status"
+                    value={editingPartner.status}
+                    onChange={(val) => setEditingPartner({ ...editingPartner, status: val as Partner['status'] })}
+                    options={[
+                      { value: 'Active', label: 'Active' },
+                      { value: 'Pending', label: 'Pending' },
+                      { value: 'Suspended', label: 'Suspended' }
+                    ]}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Payout Method</label>
+                  <CustomSelect
+                    ariaLabel="Payout Method"
+                    value={editingPartner.payoutMethod}
+                    onChange={(val) => setEditingPartner({ ...editingPartner, payoutMethod: val as Partner['payoutMethod'] })}
+                    options={[
+                      { value: 'UPI', label: 'UPI' },
+                      { value: 'Bank Transfer', label: 'Bank Transfer' },
+                      { value: 'PayPal', label: 'PayPal' }
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">PAN / Tax ID (TDS 194H)</label>
+                  <input
+                    type="text"
+                    value={editingPartner.payoutDetails?.panTaxId || ''}
+                    onChange={(e) => setEditingPartner({
+                      ...editingPartner,
+                      payoutDetails: { ...(editingPartner.payoutDetails || {}), panTaxId: e.target.value.toUpperCase() }
+                    })}
+                    placeholder="ABCDE1234F"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black font-mono uppercase"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={editingPartner.payoutDetails?.upiId || ''}
+                    onChange={(e) => setEditingPartner({
+                      ...editingPartner,
+                      payoutDetails: { ...(editingPartner.payoutDetails || {}), upiId: e.target.value }
+                    })}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Bank Account / IFSC</label>
+                  <input
+                    type="text"
+                    value={editingPartner.payoutDetails?.accountNumber || ''}
+                    onChange={(e) => setEditingPartner({
+                      ...editingPartner,
+                      payoutDetails: { ...(editingPartner.payoutDetails || {}), accountNumber: e.target.value }
+                    })}
+                    placeholder="Account number"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Admin Notes</label>
+                <textarea rows={2} value={editingPartner.notes || ''} onChange={(e) => setEditingPartner({ ...editingPartner, notes: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setEditingPartner(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 cursor-pointer">Cancel</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white font-bold shadow-md cursor-pointer">Save Partner</button>
+              </div>
+            </form>
+          </>
+        )}
+      </NativeModal>
+
+      {/* Reset Partner Password Modal (Super Admin / Admin) */}
+      <NativeModal
+        isOpen={Boolean(resetPasswordPartner)}
+        onClose={() => setResetPasswordPartner(null)}
+        titleId="reset-partner-password-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-gray-100"
+      >
+        {resetPasswordPartner && (
+          <>
+            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+              <div>
+                <h3 id="reset-partner-password-title" className="font-extrabold text-lg text-gray-900">Reset Partner Password</h3>
+                <p className="text-xs text-gray-400">{resetPasswordPartner.name} ({resetPasswordPartner.email})</p>
+              </div>
+              <button type="button" aria-label="Close modal" onClick={() => setResetPasswordPartner(null)} className="p-1.5 rounded-lg text-gray-400 hover:text-black cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (partnerNewPassword.trim().length < 8) {
+                  toast.error('Password Too Short', 'Enter at least 8 characters.');
+                  return;
+                }
+                setIsResettingPassword(true);
+                try {
+                  const res = await apiClient.post('/auth/partner/update-password', {
+                    partnerId: resetPasswordPartner.id,
+                    newPassword: partnerNewPassword.trim()
+                  });
+                  if (!res.success) {
+                    toast.error('Reset Failed', res.error || 'Could not update partner password.');
+                  } else {
+                    toast.success('Partner Password Reset', `Updated portal password for ${resetPasswordPartner.name}.`);
+                    setResetPasswordPartner(null);
+                    setPartnerNewPassword('');
+                  }
+                } finally {
+                  setIsResettingPassword(false);
+                }
+              }}
+              className="space-y-4 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">New Temporary Password (min 8 chars) *</label>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={partnerNewPassword}
+                  onChange={(e) => setPartnerNewPassword(e.target.value)}
+                  placeholder="Enter strong password to share manually..."
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black font-mono"
+                />
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setResetPasswordPartner(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 cursor-pointer">Cancel</button>
+                <button
+                  type="submit"
+                  disabled={isResettingPassword}
+                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-md cursor-pointer disabled:opacity-50"
+                >
+                  {isResettingPassword ? 'Updating...' : 'Set New Password'}
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+      </NativeModal>
     </div>
   );
 };

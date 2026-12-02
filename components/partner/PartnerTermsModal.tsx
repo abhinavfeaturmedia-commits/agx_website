@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ShieldCheck, FileText, CheckCircle2, XCircle, Download, X,
@@ -6,6 +6,7 @@ import {
   Check, Zap, DollarSign, Briefcase, Info, Lock
 } from 'lucide-react';
 import { Partner } from '../../types/crm';
+import { NativeModal } from '../ui/NativeModal';
 import {
   PARTNER_AGREEMENT_VERSION,
   PARTNER_AGREEMENT_EFFECTIVE_DATE,
@@ -35,6 +36,10 @@ export const PartnerTermsModal: React.FC<PartnerTermsModalProps> = ({
   const [activeClauseFilter, setActiveClauseFilter] = useState<number | 'ALL'>('ALL');
   const [expandedLegalClauses, setExpandedLegalClauses] = useState<Record<string, boolean>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    setIsChecked(alreadyAccepted);
+  }, [alreadyAccepted, isOpen]);
 
   if (!isOpen) return null;
 
@@ -85,10 +90,15 @@ export const PartnerTermsModal: React.FC<PartnerTermsModalProps> = ({
     : PARTNER_AGREEMENT_CLAUSES.filter(c => c.number === activeClauseFilter);
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 md:p-8 bg-black/85 backdrop-blur-xl animate-fade-in overflow-hidden">
-      <div 
-        className="relative w-full max-w-4xl max-h-[94vh] flex flex-col bg-[#0C0F17] text-white rounded-3xl border border-white/15 shadow-[0_25px_80px_rgba(0,0,0,0.9)] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+    <NativeModal
+      isOpen={isOpen}
+      onClose={() => onClose?.()}
+      disableDismiss={isMandatory}
+      ariaLabel="AGX Partner Terms & Agreement"
+      backdropClassName="backdrop:bg-black/85 backdrop:backdrop-blur-xl"
+    >
+      <div
+        className="relative w-full max-w-4xl max-h-[94dvh] flex flex-col bg-[#0C0F17] text-white rounded-3xl border border-white/15 shadow-[0_25px_80px_rgba(0,0,0,0.9)] overflow-hidden"
       >
         {/* Header Ribbon */}
         <div className="p-5 sm:p-6 pb-4 border-b border-white/10 bg-gradient-to-r from-white/[0.04] to-transparent shrink-0">
@@ -117,7 +127,7 @@ export const PartnerTermsModal: React.FC<PartnerTermsModalProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadAgreement}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white/80 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white/80 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer"
                 title="Download agreement copy with plain-English summary"
               >
                 <Download size={13} />
@@ -503,6 +513,6 @@ export const PartnerTermsModal: React.FC<PartnerTermsModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </NativeModal>
   );
 };

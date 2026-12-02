@@ -6,19 +6,32 @@ import {
   PieChart, Shield, Calculator, Download, Edit3, Trash2, Printer,
   Receipt, Building, Briefcase, Filter, Layers, DollarSign,
   AlertCircle, CheckCircle, Clock, Percent, ArrowRight, RefreshCw, Send, Sparkles, Tag,
-  MessageSquare, Mail
+  MessageSquare, Copy, Upload, Repeat, FileMinus, PlusCircle
 } from 'lucide-react';
 import {
-  Invoice, Payment, Expense, InvoiceStatus, PaymentStatus, ExpenseCategory, GstType,
+  Invoice, InvoiceItem, Payment, Expense, InvoiceStatus, PaymentStatus, ExpenseCategory, GstType,
   Quotation, QuotationItem, QuotationStatus, Currency
 } from '../../types/crm';
-import { useCrmStore, generateUniqueInvoiceNumber } from '../../lib/crmStore';
+import { useCrmStore, generateUniqueInvoiceNumber, isSettledPaymentStatus } from '../../lib/crmStore';
+import {
+  getCurrencySymbol,
+  convertToBaseInr,
+  computeCurrencyBreakdown,
+  formatCurrencyAmount,
+  isCollectibleInvoice,
+  getTodayLocalKey
+} from '../../lib/crmHelpers';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
 import { InvoicePreviewModal } from './InvoicePreviewModal';
 import { QuotationPreviewModal } from './QuotationPreviewModal';
 import { QuotationModal } from './QuotationModal';
 import { analyzeInvoiceDunning, getDunningRadarMetrics, DunningStage } from '../../lib/dunningService';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+import { CustomSelect } from '../ui/CustomSelect';
+import { BatchActionBar } from './BatchActionBar';
+import { CsvImportModal } from './CsvImportModal';
 
 interface FinanceViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -31,21 +44,28 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'SaaS Tools',
   'Infrastructure/Cloud',
   'Marketing/Ads',
-  'Office'
+  'Office',
+  'Other'
 ];
 
 export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, initialSelectedId }) => {
   const {
     invoices, addInvoice, updateInvoice, deleteInvoice,
-    payments, recordPayment, deletePayment,
-    expenses, addExpense, deleteExpense,
+    payments, recordPayment, updatePayment, deletePayment,
+    expenses, addExpense, updateExpense, deleteExpense,
+    partners, partnerPayouts,
     quotations, addQuotation, updateQuotation, deleteQuotation, convertQuotationToInvoice,
     totalQuotedValue, acceptedQuotationsCount, pendingQuotationsCount, quotationConversionRate,
-    clients, leads, projects, partnerReferrals, totalRevenue, directExpensesTotal, partnerPayoutsTotal, totalExpenses, netProfit, profitMargin,
-    outstandingInvoicesTotal, currentUser, canAccessFinance
+    clients, leads, projects, partnerReferrals, totalRevenue, revenueCurrencyBreakdown, outstandingCurrencyBreakdown,
+    companySettings, directExpensesTotal, partnerPayoutsTotal, totalExpenses, netProfit, profitMargin,
+    outstandingInvoicesTotal, currentUser, canAccessFinance,
+    canPerformAction, batchMutateRecords
   } = store;
 
   const [activeTab, setActiveTab] = useState<'Overview' | 'Quotations' | 'Invoices' | 'Payments' | 'Expenses' | 'Profit & Loss'>('Overview');
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [selectedExpenseIds, setSelectedExpenseIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // Search & Filter States
   const [searchQuery, setSearchQuery] = useState('');
@@ -53,7 +73,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
   const [selectedInvoiceStatus, setSelectedInvoiceStatus] = useState<string>('All');
   const [selectedInvoiceTypeFilter, setSelectedInvoiceTypeFilter] = useState<'All' | 'GST' | 'Non-GST'>('All');
   const [dunningStageFilter, setDunningStageFilter] = useState<'ALL' | 'UPCOMING_3_DAYS' | 'DUE_TODAY' | 'OVERDUE_3_DAYS' | 'CRITICAL_OVERDUE_7_DAYS'>('ALL');
-  const dunningRadar = useMemo(() => getDunningRadarMetrics(invoices), [invoices]);
+  const dunningRadar = useMemo(() => getDunningRadarMetrics(invoices, clients), [invoices, clients]);
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('All');
   const [selectedExpenseCategory, setSelectedExpenseCategory] = useState<string>('All');
   const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>('All');
@@ -76,6 +96,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
 
   // Edit & Delete states
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [creditNoteSource, setCreditNoteSource] = useState<Invoice | null>(null);
+  const [creditNoteAmount, setCreditNoteAmount] = useState<number>(0);
+  const [creditNoteReason, setCreditNoteReason] = useState<string>('Billing Adjustment / Scope Reduction');
+  const [isExpenseCsvImportOpen, setIsExpenseCsvImportOpen] = useState(false);
   const [invoiceToDelete, setInvoiceToDelete] = useState<Invoice | null>(null);
   const [paymentToDelete, setPaymentToDelete] = useState<Payment | null>(null);
   const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
@@ -85,6 +111,25 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
     if (initialSelectedId === 'new') {
       setActiveTab('Invoices');
       setIsInvoiceModalOpen(true);
+      onNavigate('finance', undefined);
+    } else if (initialSelectedId === 'new-payment') {
+      const firstUnpaid = invoices.find(i => i.status !== 'Paid') || invoices[0];
+      const rem = firstUnpaid ? Math.max(0, (firstUnpaid.total || 0) - (firstUnpaid.paidAmount || 0)) : 15000;
+      setActiveTab('Payments');
+      setNewPayment({
+        invoiceId: firstUnpaid?.id || '',
+        clientId: firstUnpaid?.clientId || clients[0]?.id || '',
+        clientName: firstUnpaid?.clientName || clients[0]?.company || '',
+        projectId: firstUnpaid?.projectId || projects[0]?.id || '',
+        projectName: firstUnpaid?.projectName || projects[0]?.name || '',
+        amount: rem || firstUnpaid?.total || 15000,
+        paymentDate: new Date().toISOString().split('T')[0],
+        paymentMethod: 'Bank Wire',
+        transactionId: `TXN-${Math.floor(100000 + Math.random() * 900000)}`,
+        status: 'Paid',
+        notes: firstUnpaid ? `Settlement for invoice ${firstUnpaid.invoiceNumber}` : 'Payment received.'
+      });
+      setIsPaymentModalOpen(true);
       onNavigate('finance', undefined);
     } else if (initialSelectedId === 'new-quotation') {
       setActiveTab('Quotations');
@@ -96,19 +141,19 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
       if (qMatch) {
         setActiveTab('Quotations');
         setPreviewQuotation(qMatch);
+        onNavigate('finance', undefined);
       }
-      onNavigate('finance', undefined);
     } else if (initialSelectedId) {
       const invMatch = invoices.find(i => i.id === initialSelectedId);
       if (invMatch) {
         setActiveTab('Invoices');
         setEditingInvoice(invMatch);
+        onNavigate('finance', undefined);
       }
-      onNavigate('finance', undefined);
     }
-  }, [initialSelectedId, quotations, invoices]);
+  }, [initialSelectedId, quotations, invoices, onNavigate]);
 
-  // New Invoice Form State
+  // New Invoice Form State (Supports Multiple Line Items)
   const [newInvoice, setNewInvoice] = useState({
     invoiceNumber: generateUniqueInvoiceNumber(invoices),
     currency: 'INR' as Currency,
@@ -119,17 +164,26 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
     clientName: clients[0]?.company || '',
     projectId: projects[0]?.id || '',
     projectName: projects[0]?.name || '',
-    issueDate: new Date().toISOString().split('T')[0],
-    dueDate: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    itemDesc: 'AI Automation & Core Integration Sprint',
-    itemQty: 1,
-    itemPrice: 15000,
+    issueDate: getTodayLocalKey(),
+    dueDate: getTodayLocalKey(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000)),
+    items: [
+      {
+        description: 'AI Automation & Core Integration Sprint',
+        quantity: 1,
+        unitPrice: 15000,
+        total: 15000,
+        hsnSac: companySettings?.hsnDefault || '998313',
+      }
+    ] as InvoiceItem[],
     isGst: true,
     gstType: 'IGST' as GstType,
-    taxRate: 18,
+    taxRate: companySettings?.defaultTaxRate ?? 18,
     clientGstin: clients[0]?.gstTaxId || '',
-    hsnSacCode: '998313',
+    hsnSacCode: companySettings?.hsnDefault || '998313',
     status: 'Sent' as InvoiceStatus,
+    isRecurring: false,
+    recurringInterval: 'Monthly' as 'Monthly' | 'Quarterly' | 'Yearly',
+    nextRecurringDate: '',
     notes: 'Payment due within 15 days of invoice date.'
   });
 
@@ -162,41 +216,52 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
     status: 'Approved' as const
   });
 
-  // Computed Financial Metrics
-  const grossInvoiced = useMemo(() => {
-    return invoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
-  }, [invoices]);
+  // Computed Financial Metrics (Currency-Normalized to Base INR + Accurate Attribution)
+  const fxRates = companySettings?.fxRates;
+  const grossInvoicedBreakdown = useMemo(() => {
+    return computeCurrencyBreakdown(
+      invoices.filter(isCollectibleInvoice),
+      (inv) => inv.currency || 'INR',
+      (inv) => inv.total || 0,
+      fxRates
+    );
+  }, [invoices, fxRates]);
+  const grossInvoiced = grossInvoicedBreakdown.baseInrTotal;
 
-  const pendingReceivables = useMemo(() => {
-    return Math.max(0, grossInvoiced - totalRevenue);
-  }, [grossInvoiced, totalRevenue]);
+  const pendingReceivables = outstandingInvoicesTotal;
 
-  // Category-wise Expense Breakdown
+  // Category-wise Direct Expense Breakdown (excludes partner commission payouts so ratios sum to 100%)
   const expenseCategoryTotals = useMemo(() => {
     const map: Record<string, number> = {
       'Developer Cost': 0,
       'SaaS Tools': 0,
       'Infrastructure/Cloud': 0,
       'Marketing/Ads': 0,
-      'Office': 0
+      'Office': 0,
+      'Other': 0
     };
-    expenses.forEach(e => {
-      const cat = e.category || 'Office';
-      map[cat] = (map[cat] || 0) + (e.amount || 0);
-    });
+    expenses
+      .filter(e => !(e.description || '').startsWith('Partner Commission Payout'))
+      .forEach(e => {
+        const cat = map[e.category] !== undefined ? e.category : 'Other';
+        map[cat] = (map[cat] || 0) + (e.amount || 0);
+      });
     return map;
   }, [expenses]);
 
   // Project-wise Profitability Breakdown
   const projectProfitability = useMemo(() => {
     return projects.map(p => {
-      const projInvoices = invoices.filter(i => i.projectId === p.id || i.projectName === p.name);
-      const projPayments = payments.filter(pay => pay.projectId === p.id || pay.projectName === p.name);
-      const projExpenses = expenses.filter(e => e.projectId === p.id || e.projectName === p.name);
+      const projInvoices = invoices.filter(i => (i.projectId === p.id || i.projectName === p.name) && isCollectibleInvoice(i));
+      const projPayments = payments.filter(pay => (pay.projectId === p.id || pay.projectName === p.name) && isSettledPaymentStatus(pay.status));
+      const projExpenses = expenses.filter(e => (e.projectId === p.id || e.projectName === p.name) && !(e.description || '').startsWith('Partner Commission Payout'));
       const projReferrals = (partnerReferrals || []).filter(r => r.projectId === p.id || (r.clientId && r.clientId === p.clientId));
 
-      const billed = projInvoices.reduce((s, i) => s + (i.total || 0), 0) || p.projectValue || 0;
-      const revenue = projPayments.reduce((s, pay) => s + (pay.amount || 0), 0) || p.receivedAmount || 0;
+      const billed = projInvoices.reduce((s, i) => s + convertToBaseInr(i.total || 0, i.currency, fxRates), 0) || p.projectValue || 0;
+      const revenue = projPayments.reduce((s, pay) => {
+        const cur = pay.currency || invoices.find(inv => inv.id === pay.invoiceId)?.currency || 'INR';
+        return s + convertToBaseInr(pay.amount || 0, cur, fxRates);
+      }, 0) || p.receivedAmount || 0;
       const directExpense = projExpenses.reduce((s, e) => s + (e.amount || 0), 0);
       const partnerCommission = projReferrals.reduce((s, r) => s + (r.commissionEarned || (r.dealValue * (r.commissionRate || 0.10))), 0);
       const totalCost = directExpense + partnerCommission;
@@ -216,7 +281,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
         margin
       };
     });
-  }, [projects, invoices, payments, expenses, partnerReferrals]);
+  }, [projects, invoices, payments, expenses, partnerReferrals, fxRates]);
 
   // Filtered Invoices
   const filteredInvoices = useMemo(() => {
@@ -244,15 +309,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
     return quotations.filter(q => {
       const query = searchQuery.toLowerCase().trim();
       const matchesSearch = !query ||
-        q.quotationNumber.toLowerCase().includes(query) ||
-        q.recipientName.toLowerCase().includes(query) ||
+        (q.quotationNumber || '').toLowerCase().includes(query) ||
+        (q.recipientName || '').toLowerCase().includes(query) ||
+        (q.clientName || '').toLowerCase().includes(query) ||
         (q.companyName && q.companyName.toLowerCase().includes(query)) ||
         (q.serviceTitle && q.serviceTitle.toLowerCase().includes(query));
 
       const matchesStatus = selectedQuotationStatus === 'All' || q.status === selectedQuotationStatus;
+      const targetNorm = (q.targetType || (q.leadId && !q.clientId ? 'Lead' : 'Client')).toLowerCase();
       const matchesTarget = selectedQuotationTarget === 'All' ||
-        (selectedQuotationTarget === 'Client' && q.targetType === 'Client') ||
-        (selectedQuotationTarget === 'Lead' && q.targetType === 'Lead');
+        (selectedQuotationTarget === 'Client' && targetNorm === 'client') ||
+        (selectedQuotationTarget === 'Lead' && targetNorm === 'lead');
 
       return matchesSearch && matchesStatus && matchesTarget;
     });
@@ -325,13 +392,32 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
     }
   };
 
+  const computeNextCycleDate = (baseDateStr: string, interval: 'Monthly' | 'Quarterly' | 'Yearly' = 'Monthly') => {
+    const base = baseDateStr ? new Date(`${baseDateStr.slice(0, 10)}T00:00:00`) : new Date();
+    const safe = Number.isNaN(base.getTime()) ? new Date() : base;
+    const months = interval === 'Yearly' ? 12 : interval === 'Quarterly' ? 3 : 1;
+    safe.setMonth(safe.getMonth() + months);
+    return getTodayLocalKey(safe);
+  };
+
   // Invoice Handlers
   const handleCreateInvoice = (e: React.FormEvent) => {
     e.preventDefault();
     const cl = clients.find(c => c.id === newInvoice.clientId);
     const pr = projects.find(p => p.id === newInvoice.projectId);
-    const subtotal = newInvoice.itemQty * newInvoice.itemPrice;
-    const discount = newInvoice.discountAmount || 0;
+    const normalizedItems: InvoiceItem[] = (newInvoice.items || []).map(it => {
+      const qty = Math.max(1, Number(it.quantity) || 1);
+      const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+      return {
+        description: it.description || 'Service Deliverable',
+        quantity: qty,
+        unitPrice,
+        total: Math.round(qty * unitPrice),
+        hsnSac: newInvoice.isGst ? (it.hsnSac || newInvoice.hsnSacCode || '998313') : undefined,
+      };
+    });
+    const subtotal = normalizedItems.reduce((s, it) => s + it.total, 0);
+    const discount = Math.max(0, Number(newInvoice.discountAmount) || 0);
     const taxableAmount = Math.max(0, subtotal - discount);
     const isGst = newInvoice.isGst;
     const taxRate = isGst ? (newInvoice.taxRate ?? 18) : 0;
@@ -341,6 +427,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
     const cgst = isGst && gstType === 'CGST_SGST' ? Math.round(tax / 2) : 0;
     const sgst = isGst && gstType === 'CGST_SGST' ? Math.round(tax / 2) : 0;
     const igst = isGst && gstType === 'IGST' ? tax : 0;
+    const nextCycle = newInvoice.isRecurring
+      ? (newInvoice.nextRecurringDate || computeNextCycleDate(newInvoice.issueDate, newInvoice.recurringInterval))
+      : undefined;
 
     addInvoice({
       invoiceNumber: newInvoice.invoiceNumber,
@@ -353,13 +442,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
       projectName: pr ? pr.name : newInvoice.projectName,
       issueDate: newInvoice.issueDate,
       dueDate: newInvoice.dueDate,
-      items: [{
-        description: newInvoice.itemDesc,
-        quantity: newInvoice.itemQty,
-        unitPrice: newInvoice.itemPrice,
-        total: subtotal,
-        hsnSac: isGst ? (newInvoice.hsnSacCode || '998313') : undefined
-      }],
+      items: normalizedItems,
       subtotal,
       discountAmount: discount,
       isGst,
@@ -374,20 +457,146 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
       total,
       paidAmount: 0,
       status: newInvoice.status,
+      isRecurring: Boolean(newInvoice.isRecurring),
+      recurringInterval: newInvoice.isRecurring ? newInvoice.recurringInterval : undefined,
+      nextRecurringDate: nextCycle,
+      documentKind: 'Invoice',
       notes: newInvoice.notes
     });
     setIsInvoiceModalOpen(false);
     toast.success('Invoice Created', `${newInvoice.invoiceNumber} issued as ${isGst ? 'GST Tax Invoice' : 'Non-GST Commercial Invoice'}`);
   };
 
+  const handleGenerateNextRecurring = (inv: Invoice) => {
+    const issueDate = inv.nextRecurringDate || getTodayLocalKey();
+    const issueObj = new Date(`${issueDate}T00:00:00`);
+    const dueObj = Number.isNaN(issueObj.getTime()) ? new Date(Date.now() + 15 * 86400000) : new Date(issueObj.getTime() + 15 * 86400000);
+    const interval = inv.recurringInterval || 'Monthly';
+    const nextInvoiceNumber = generateUniqueInvoiceNumber(invoices);
+
+    addInvoice({
+      invoiceNumber: nextInvoiceNumber,
+      currency: inv.currency || 'INR',
+      clientId: inv.clientId,
+      clientName: inv.clientName,
+      projectId: inv.projectId,
+      projectName: inv.projectName,
+      issueDate,
+      dueDate: getTodayLocalKey(dueObj),
+      items: inv.items || [],
+      subtotal: inv.subtotal,
+      discountAmount: inv.discountAmount || 0,
+      isGst: inv.isGst,
+      gstType: inv.gstType,
+      taxRate: inv.taxRate,
+      tax: inv.tax,
+      cgst: inv.cgst,
+      sgst: inv.sgst,
+      igst: inv.igst,
+      clientGstin: inv.clientGstin,
+      hsnSacCode: inv.hsnSacCode,
+      total: inv.total,
+      paidAmount: 0,
+      status: 'Sent',
+      isRecurring: false,
+      parentRecurringId: inv.id,
+      documentKind: 'Invoice',
+      notes: `Recurring (${interval}) cycle generated from ${inv.invoiceNumber}`
+    });
+    updateInvoice(inv.id, { nextRecurringDate: computeNextCycleDate(issueDate, interval) });
+    toast.success('Next Recurring Invoice Created', `${nextInvoiceNumber} generated for ${inv.clientName}`);
+  };
+
+  const handleIssueCreditNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!creditNoteSource) return;
+    const creditTotal = Math.max(0, Number(creditNoteAmount) || 0);
+    if (creditTotal <= 0) {
+      toast.error('Invalid Amount', 'Credit Note amount must be greater than zero.');
+      return;
+    }
+    const isGst = creditNoteSource.isGst !== false;
+    const taxRate = isGst ? (creditNoteSource.taxRate ?? 18) : 0;
+    const taxable = isGst && taxRate > 0 ? Math.round(creditTotal / (1 + taxRate / 100)) : creditTotal;
+    const tax = creditTotal - taxable;
+    const gstType = creditNoteSource.gstType || 'IGST';
+    const cnNumber = `CN-${creditNoteSource.invoiceNumber.replace(/^INV-?/i, '')}`;
+
+    addInvoice({
+      invoiceNumber: cnNumber,
+      currency: creditNoteSource.currency || 'INR',
+      clientId: creditNoteSource.clientId,
+      clientName: creditNoteSource.clientName,
+      projectId: creditNoteSource.projectId,
+      projectName: creditNoteSource.projectName,
+      issueDate: getTodayLocalKey(),
+      dueDate: getTodayLocalKey(),
+      items: [
+        {
+          description: `Credit Note / Adjustment against ${creditNoteSource.invoiceNumber}: ${creditNoteReason}`,
+          quantity: 1,
+          unitPrice: taxable,
+          total: taxable,
+          hsnSac: creditNoteSource.hsnSacCode
+        }
+      ],
+      subtotal: taxable,
+      isGst,
+      gstType: isGst ? gstType : undefined,
+      taxRate,
+      tax,
+      cgst: isGst && gstType === 'CGST_SGST' ? Math.round(tax / 2) : 0,
+      sgst: isGst && gstType === 'CGST_SGST' ? Math.round(tax / 2) : 0,
+      igst: isGst && gstType === 'IGST' ? tax : 0,
+      clientGstin: creditNoteSource.clientGstin,
+      hsnSacCode: creditNoteSource.hsnSacCode,
+      total: creditTotal,
+      paidAmount: creditTotal,
+      status: 'Paid',
+      documentKind: 'Credit Note',
+      creditNoteForInvoiceId: creditNoteSource.id,
+      notes: `Credit Note issued against ${creditNoteSource.invoiceNumber}. Reason: ${creditNoteReason}`
+    });
+    setCreditNoteSource(null);
+    toast.success('Credit Note Issued', `${cnNumber} recorded for ${creditNoteSource.clientName}`);
+  };
+
+  const handleCopyRemittanceReminder = (inv: Invoice, fallbackMsg: string) => {
+    const remAmount = Math.max(0, (inv.total || 0) - (inv.paidAmount || 0)) || inv.total || 0;
+    const upi = companySettings?.upiId ? `\nUPI ID: ${companySettings.upiId}` : '';
+    const bankParts = [companySettings?.bankName, companySettings?.accountNumber, companySettings?.ifsc].filter(Boolean);
+    const bank = bankParts.length > 0 ? `\nBank: ${bankParts.join(' • ')}` : '';
+    const msg = `${fallbackMsg}\nInvoice: ${inv.invoiceNumber} | Due: ${inv.dueDate} | Amount Due: ${formatCurrencyAmount(remAmount, inv.currency)}${upi}${bank}`;
+    navigator.clipboard?.writeText(msg);
+    const nextLog = [
+      ...(inv.reminderHistory || []),
+      { sentAt: new Date().toISOString(), channel: 'Manual / Copy', note: 'Copied payment & remittance instructions' }
+    ];
+    updateInvoice(inv.id, { reminderHistory: nextLog });
+    toast.success('Remittance Reminder Copied', `Copied reminder for ${inv.invoiceNumber} and logged timestamp.`);
+  };
+
   const handleSaveEditInvoice = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingInvoice) return;
-    const subtotal = editingInvoice.items?.reduce((s, it) => s + (it.total || it.quantity * it.unitPrice), 0) || editingInvoice.subtotal;
+    const hasItems = Array.isArray(editingInvoice.items) && editingInvoice.items.length > 0;
+    const normalizedItems: InvoiceItem[] = hasItems
+      ? editingInvoice.items.map(it => {
+          const qty = Math.max(1, Number(it.quantity) || 1);
+          const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+          return { ...it, quantity: qty, unitPrice, total: Math.round(qty * unitPrice) };
+        })
+      : [{ description: 'Commercial Services', quantity: 1, unitPrice: Number(editingInvoice.subtotal) || 0, total: Number(editingInvoice.subtotal) || 0 }];
+
+    const subtotal = hasItems
+      ? normalizedItems.reduce((s, it) => s + it.total, 0)
+      : (Number(editingInvoice.subtotal) || 0);
+    const discount = Math.max(0, Number(editingInvoice.discountAmount || 0));
+    const taxableAmount = Math.max(0, subtotal - discount);
     const isGst = editingInvoice.isGst !== false;
     const taxRate = isGst ? (editingInvoice.taxRate ?? 18) : 0;
-    const tax = isGst ? Math.round(subtotal * (taxRate / 100)) : 0;
-    const total = subtotal + tax;
+    const tax = isGst ? Math.round(taxableAmount * (taxRate / 100)) : 0;
+    const total = taxableAmount + tax;
     const gstType = editingInvoice.gstType || 'IGST';
     const cgst = isGst && gstType === 'CGST_SGST' ? Math.round(tax / 2) : 0;
     const sgst = isGst && gstType === 'CGST_SGST' ? Math.round(tax / 2) : 0;
@@ -395,6 +604,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
 
     const updated: Invoice = {
       ...editingInvoice,
+      items: normalizedItems,
       subtotal,
       isGst,
       gstType: isGst ? gstType : undefined,
@@ -416,13 +626,15 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
   };
 
   const handleOpenRecordPaymentForInvoice = (inv: Invoice) => {
+    const remaining = Math.max(0, (inv.total || 0) - (inv.paidAmount || 0));
+    const proj = projects.find(p => p.id === inv.projectId);
     setNewPayment({
       invoiceId: inv.id,
       clientId: inv.clientId,
       clientName: inv.clientName,
       projectId: inv.projectId || '',
-      projectName: inv.projectName || '',
-      amount: inv.total,
+      projectName: inv.projectName || proj?.name || '',
+      amount: remaining > 0 ? remaining : inv.total,
       paymentDate: new Date().toISOString().split('T')[0],
       paymentMethod: 'Bank Wire',
       transactionId: `TXN-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -458,14 +670,42 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
   // Expense Handlers
   const handleCreateExpense = (e: React.FormEvent) => {
     e.preventDefault();
-    const pr = projects.find(p => p.id === newExpense.projectId);
+    const pr = newExpense.projectId ? projects.find(p => p.id === newExpense.projectId) : undefined;
 
     addExpense({
       ...newExpense,
-      projectName: pr ? pr.name : newExpense.projectName
+      projectName: newExpense.projectId ? (pr ? pr.name : newExpense.projectName) : 'Agency Overhead'
     });
     setIsExpenseModalOpen(false);
     toast.success('Expense Recorded', `₹${newExpense.amount.toLocaleString('en-IN')} added under ${newExpense.category}`);
+  };
+
+  const handleSaveEditPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPayment) return;
+    const cl = clients.find(c => c.id === editingPayment.clientId);
+    const pr = projects.find(p => p.id === editingPayment.projectId);
+    updatePayment(editingPayment.id, {
+      ...editingPayment,
+      clientName: cl ? cl.company : editingPayment.clientName,
+      projectName: pr ? pr.name : editingPayment.projectName,
+      amount: Number(editingPayment.amount) || 0
+    });
+    setEditingPayment(null);
+    toast.success('Payment Updated', `Transaction ${editingPayment.transactionId || editingPayment.id.slice(0, 6)} updated.`);
+  };
+
+  const handleSaveEditExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingExpense) return;
+    const pr = editingExpense.projectId ? projects.find(p => p.id === editingExpense.projectId) : undefined;
+    updateExpense(editingExpense.id, {
+      ...editingExpense,
+      projectName: editingExpense.projectId ? (pr ? pr.name : editingExpense.projectName) : 'Agency Overhead',
+      amount: Number(editingExpense.amount) || 0
+    });
+    setEditingExpense(null);
+    toast.success('Expense Updated', `${editingExpense.description} saved.`);
   };
 
   return (
@@ -489,7 +729,25 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
             <Plus size={14} /> Record Expense
           </button>
           <button
-            onClick={() => setIsPaymentModalOpen(true)}
+            type="button"
+            onClick={() => {
+              const firstUnpaid = invoices.find(i => i.status !== 'Paid') || invoices[0];
+              const rem = firstUnpaid ? Math.max(0, (firstUnpaid.total || 0) - (firstUnpaid.paidAmount || 0)) : 15000;
+              setNewPayment({
+                invoiceId: firstUnpaid?.id || '',
+                clientId: firstUnpaid?.clientId || clients[0]?.id || '',
+                clientName: firstUnpaid?.clientName || clients[0]?.company || '',
+                projectId: firstUnpaid?.projectId || projects[0]?.id || '',
+                projectName: firstUnpaid?.projectName || projects[0]?.name || '',
+                amount: rem || firstUnpaid?.total || 15000,
+                paymentDate: new Date().toISOString().split('T')[0],
+                paymentMethod: 'Bank Wire',
+                transactionId: `TXN-${Math.floor(100000 + Math.random() * 900000)}`,
+                status: 'Paid',
+                notes: firstUnpaid ? `Settlement for invoice ${firstUnpaid.invoiceNumber}` : 'Received in full.'
+              });
+              setIsPaymentModalOpen(true);
+            }}
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
           >
             <Plus size={14} /> Record Payment
@@ -520,13 +778,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
         <div className="double-bezel-outer card-tactile">
           <div className="double-bezel-inner p-5 flex items-start justify-between">
             <div>
-              <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Total Invoiced (Gross)</span>
-              <span className="text-2xl font-black text-gray-900 mt-1 block tabular-nums">
+              <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Total Invoiced (Gross INR Eq.)</span>
+              <span className="text-2xl font-black text-gray-900 mt-1 block tabular-nums" title={grossInvoicedBreakdown.breakdownLabel}>
                 ₹{grossInvoiced.toLocaleString('en-IN')}
               </span>
               <span className="text-xs text-indigo-600 font-bold flex items-center gap-1 mt-1 tabular-nums">
-                <FileText size={13} /> {invoices.length} Invoices Generated
+                <FileText size={13} /> {invoices.filter(isCollectibleInvoice).length} Active Invoices
               </span>
+              {grossInvoicedBreakdown.hasMixedCurrencies && (
+                <span className="text-[10px] text-gray-500 font-medium block mt-0.5 truncate max-w-[200px]" title={grossInvoicedBreakdown.breakdownLabel}>
+                  {grossInvoicedBreakdown.breakdownLabel}
+                </span>
+              )}
             </div>
             <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shadow-xs">
               <FileText size={18} />
@@ -538,12 +801,17 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
           <div className="double-bezel-inner p-5 flex items-start justify-between">
             <div>
               <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Collected Revenue (Inflow)</span>
-              <span className="text-2xl font-black text-emerald-600 mt-1 block tabular-nums">
+              <span className="text-2xl font-black text-emerald-600 mt-1 block tabular-nums" title={revenueCurrencyBreakdown.breakdownLabel}>
                 ₹{totalRevenue.toLocaleString('en-IN')}
               </span>
               <span className="text-xs text-emerald-700 font-bold flex items-center gap-1 mt-1 tabular-nums">
-                <TrendingUp size={13} /> {payments.length} Transactions Settled
+                <TrendingUp size={13} /> {payments.filter(p => isSettledPaymentStatus(p.status)).length} Transactions Settled
               </span>
+              {revenueCurrencyBreakdown.hasMixedCurrencies && (
+                <span className="text-[10px] text-gray-500 font-medium block mt-0.5 truncate max-w-[200px]" title={revenueCurrencyBreakdown.breakdownLabel}>
+                  {revenueCurrencyBreakdown.breakdownLabel}
+                </span>
+              )}
             </div>
             <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold shadow-xs">
               <CreditCard size={18} />
@@ -554,12 +822,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
         <div className="double-bezel-outer card-tactile">
           <div className="double-bezel-inner p-5 flex items-start justify-between">
             <div>
-              <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Direct Expenses (Outflow)</span>
+              <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">Operating Expenses (Direct)</span>
               <span className="text-2xl font-black text-rose-600 mt-1 block tabular-nums">
-                ₹{totalExpenses.toLocaleString('en-IN')}
+                ₹{directExpensesTotal.toLocaleString('en-IN')}
               </span>
               <span className="text-xs text-rose-700 font-bold flex items-center gap-1 mt-1 tabular-nums">
-                <TrendingDown size={13} /> {expenses.length} Expense Logs
+                <TrendingDown size={13} /> {expenses.length} Expense Logs{partnerPayoutsTotal > 0 ? ` + ₹${partnerPayoutsTotal.toLocaleString('en-IN')} Partner Payouts` : ''}
               </span>
             </div>
             <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold shadow-xs">
@@ -631,7 +899,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                       Live Attribution
                     </span>
                   </h3>
-                  <p className="text-xs text-gray-400">Attributed capital inflow vs operational expense allocation</p>
+                  <p className="text-xs text-gray-400">Attributed capital inflow vs total outflows (Operating Expenses + Partner Payouts)</p>
                 </div>
                 <div className="flex items-center gap-4 text-xs tabular-nums flex-wrap">
                   <div className="flex items-center gap-1.5 font-bold text-emerald-600">
@@ -640,7 +908,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                   </div>
                   <div className="flex items-center gap-1.5 font-bold text-rose-600">
                     <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                    Outflow: ₹{totalExpenses.toLocaleString('en-IN')} ({totalRevenue + totalExpenses > 0 ? Math.round((totalExpenses / (totalRevenue + totalExpenses)) * 100) : 0}%)
+                    Total Outflow: ₹{totalExpenses.toLocaleString('en-IN')} ({totalRevenue + totalExpenses > 0 ? Math.round((totalExpenses / (totalRevenue + totalExpenses)) * 100) : 0}%)
                   </div>
                 </div>
               </div>
@@ -793,19 +1061,19 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
           {/* Expense Category Breakdown Cards */}
           <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-base text-gray-900">Expense Allocation by Category</h3>
-              <span className="text-xs font-bold text-rose-600">Total Outflow: ₹{totalExpenses.toLocaleString('en-IN')}</span>
+              <h3 className="font-extrabold text-base text-gray-900">Direct Operating Expense Allocation</h3>
+              <span className="text-xs font-bold text-rose-600">Direct Spend: ₹{directExpensesTotal.toLocaleString('en-IN')}{partnerPayoutsTotal > 0 ? ` • Outflow w/ Payouts: ₹${totalExpenses.toLocaleString('en-IN')}` : ''}</span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               {EXPENSE_CATEGORIES.map(cat => {
                 const catTotal = expenseCategoryTotals[cat] || 0;
-                const catPct = totalExpenses > 0 ? Math.round((catTotal / totalExpenses) * 100) : 0;
+                const catPct = directExpensesTotal > 0 ? Math.round((catTotal / directExpensesTotal) * 100) : 0;
 
                 return (
                   <div key={cat} className="bg-gray-50 p-4 rounded-2xl border border-gray-100">
                     <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">{cat}</span>
                     <strong className="text-base font-extrabold text-gray-900 block mt-1">₹{catTotal.toLocaleString('en-IN')}</strong>
-                    <span className="text-[10px] text-gray-500 font-semibold block mt-1">{catPct}% of total expenses</span>
+                    <span className="text-[10px] text-gray-500 font-semibold block mt-1">{catPct}% of direct spend</span>
                   </div>
                 );
               })}
@@ -903,28 +1171,34 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               </div>
 
               <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
-                <select
-                  value={selectedQuotationTarget}
-                  onChange={(e) => setSelectedQuotationTarget(e.target.value as any)}
-                  className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
-                >
-                  <option value="All">All Targets (Clients & Leads)</option>
-                  <option value="Client">Client Accounts Only</option>
-                  <option value="Lead">Pipeline Leads Only</option>
-                </select>
+                <div className="w-48">
+                  <CustomSelect
+                    ariaLabel="Filter quotation target"
+                    value={selectedQuotationTarget}
+                    onChange={(val) => setSelectedQuotationTarget(val as any)}
+                    options={[
+                      { value: 'All', label: 'All Targets (Clients & Leads)' },
+                      { value: 'Client', label: 'Client Accounts Only' },
+                      { value: 'Lead', label: 'Pipeline Leads Only' }
+                    ]}
+                  />
+                </div>
 
-                <select
-                  value={selectedQuotationStatus}
-                  onChange={(e) => setSelectedQuotationStatus(e.target.value)}
-                  className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
-                >
-                  <option value="All">All Statuses</option>
-                  <option value="Draft">Draft</option>
-                  <option value="Sent">Sent</option>
-                  <option value="Accepted">Accepted</option>
-                  <option value="Declined">Declined</option>
-                  <option value="Converted">Converted to Invoice</option>
-                </select>
+                <div className="w-44">
+                  <CustomSelect
+                    ariaLabel="Filter quotation status"
+                    value={selectedQuotationStatus}
+                    onChange={(val) => setSelectedQuotationStatus(val)}
+                    options={[
+                      { value: 'All', label: 'All Statuses' },
+                      { value: 'Draft', label: 'Draft' },
+                      { value: 'Sent', label: 'Sent' },
+                      { value: 'Accepted', label: 'Accepted' },
+                      { value: 'Declined', label: 'Declined' },
+                      { value: 'Converted', label: 'Converted to Invoice' }
+                    ]}
+                  />
+                </div>
 
                 <button
                   onClick={() => exportService.exportToCsv('agx_quotations', filteredQuotations.map(q => ({
@@ -1171,28 +1445,46 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
             </div>
 
             <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
-              <select
-                value={selectedInvoiceTypeFilter}
-                onChange={(e) => setSelectedInvoiceTypeFilter(e.target.value as any)}
-                className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
-              >
-                <option value="All">All Types (GST & Non-GST)</option>
-                <option value="GST">GST Tax Invoices Only</option>
-                <option value="Non-GST">Non-GST Invoices Only</option>
-              </select>
+              <CustomSelect
+                value={selectedClientFilter}
+                onChange={(val) => setSelectedClientFilter(val)}
+                ariaLabel="Filter invoices by client"
+                className="w-full sm:w-auto min-w-[155px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Clients' },
+                  ...clients.map(c => ({ value: c.id, label: c.company || c.name }))
+                ]}
+              />
 
-              <select
+              <CustomSelect
+                value={selectedInvoiceTypeFilter}
+                onChange={(val) => setSelectedInvoiceTypeFilter(val as any)}
+                ariaLabel="Filter invoices by tax type"
+                className="w-full sm:w-auto min-w-[175px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Types (GST & Non-GST)' },
+                  { value: 'GST', label: 'GST Tax Invoices Only' },
+                  { value: 'Non-GST', label: 'Non-GST Invoices Only' },
+                ]}
+              />
+
+              <CustomSelect
                 value={selectedInvoiceStatus}
-                onChange={(e) => setSelectedInvoiceStatus(e.target.value)}
-                className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
-              >
-                <option value="All">All Statuses</option>
-                <option value="Sent">Sent</option>
-                <option value="Paid">Paid</option>
-                <option value="Draft">Draft</option>
-                <option value="Overdue">Overdue</option>
-                <option value="Cancelled">Cancelled</option>
-              </select>
+                onChange={(val) => setSelectedInvoiceStatus(val)}
+                ariaLabel="Filter invoices by status"
+                className="w-full sm:w-auto min-w-[130px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Statuses' },
+                  { value: 'Sent', label: 'Sent' },
+                  { value: 'Paid', label: 'Paid' },
+                  { value: 'Draft', label: 'Draft' },
+                  { value: 'Overdue', label: 'Overdue' },
+                  { value: 'Cancelled', label: 'Cancelled' },
+                ]}
+              />
 
               <button
                 onClick={() => exportService.exportToCsv('agx_invoices', filteredInvoices.map(i => ({
@@ -1213,13 +1505,53 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               >
                 <Download size={13} /> Export CSV
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  exportService.exportGstr1Csv(filteredInvoices);
+                  toast.success('GSTR-1 Exported', 'Sales register CSV downloaded for tax filing.');
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download size={13} /> GSTR-1 CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  exportService.exportTds194hCsv(
+                    partnerPayouts.map(po => {
+                      const matchedPartner = partners.find(pr => pr.id === po.partnerId);
+                      return {
+                        ...po,
+                        partnerName: po.partnerName || matchedPartner?.name || 'Partner',
+                        payoutMethod: po.paymentMethod || matchedPartner?.payoutMethod || 'UPI',
+                        utrNumber: po.transactionRef,
+                        panTaxId: matchedPartner?.payoutDetails?.panTaxId
+                      };
+                    })
+                  );
+                  toast.success('TDS 194H Exported', 'Commission TDS register downloaded.');
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+              >
+                <Download size={13} /> TDS 194H CSV
+              </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="responsive-table overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider">
                 <tr>
+                  <th className="py-3.5 pl-4 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all invoices"
+                      checked={filteredInvoices.length > 0 && selectedInvoiceIds.length === filteredInvoices.length}
+                      onChange={(e) => setSelectedInvoiceIds(e.target.checked ? filteredInvoices.map(i => i.id) : [])}
+                      className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                    />
+                  </th>
                   <th className="py-3.5 px-4">Invoice #</th>
                   <th className="py-3.5 px-3">Client & Project</th>
                   <th className="py-3.5 px-3">Invoice Type</th>
@@ -1234,18 +1566,49 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               <tbody className="divide-y divide-gray-100 text-gray-700">
                 {filteredInvoices.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-gray-400 text-xs">
+                    <td colSpan={10} className="py-12 text-center text-gray-400 text-xs">
                       No invoices found matching the search criteria.
                     </td>
                   </tr>
                 ) : (
                   filteredInvoices.map((inv) => {
-                    const dunning = analyzeInvoiceDunning(inv);
+                    const matchedClient = clients.find(c => c.id === inv.clientId || c.company === inv.clientName);
+                    const dunning = analyzeInvoiceDunning(inv, matchedClient?.phone, matchedClient?.email);
                     return (
                       <tr key={inv.id} className="hover:bg-gray-50/80 transition-colors">
+                        <td className="py-3.5 pl-4" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select invoice ${inv.invoiceNumber}`}
+                            checked={selectedInvoiceIds.includes(inv.id)}
+                            onChange={(e) => setSelectedInvoiceIds(prev => e.target.checked ? [...prev, inv.id] : prev.filter(id => id !== inv.id))}
+                            className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                          />
+                        </td>
                         <td className="py-3.5 px-4 font-extrabold text-gray-900">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span>{inv.invoiceNumber}</span>
+                            {inv.documentKind === 'Credit Note' && (
+                              <span className="text-[9px] font-extrabold text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
+                                Credit Note
+                              </span>
+                            )}
+                            {inv.isRecurring && (
+                              <span
+                                className="text-[9px] font-extrabold text-violet-700 bg-violet-50 border border-violet-200 px-1.5 py-0.5 rounded inline-flex items-center gap-0.5"
+                                title={inv.nextRecurringDate ? `Next cycle: ${inv.nextRecurringDate}` : 'Recurring invoice'}
+                              >
+                                <Repeat size={9} /> {inv.recurringInterval || 'Monthly'}
+                              </span>
+                            )}
+                            {inv.reminderHistory && inv.reminderHistory.length > 0 && (
+                              <span
+                                className="text-[9px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded"
+                                title={`Last logged: ${new Date(inv.reminderHistory[inv.reminderHistory.length - 1].sentAt).toLocaleString()}`}
+                              >
+                                {inv.reminderHistory.length} Reminder{inv.reminderHistory.length > 1 ? 's' : ''}
+                              </span>
+                            )}
                             {inv.quotationNumber && (
                               <button
                                 type="button"
@@ -1262,12 +1625,13 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                           </div>
                         </td>
                         <td className="py-3.5 px-3">
-                          <div
+                          <button
+                            type="button"
                             onClick={() => inv.clientId && onNavigate('clients', inv.clientId)}
-                            className="font-bold text-gray-900 hover:text-indigo-600 cursor-pointer"
+                            className="font-bold text-gray-900 hover:text-indigo-600 cursor-pointer text-left"
                           >
                             {inv.clientName}
-                          </div>
+                          </button>
                           <div className="text-[10px] text-gray-400">{inv.projectName || 'Service Engagement'}</div>
                         </td>
                         <td className="py-3.5 px-3">
@@ -1281,7 +1645,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                         </td>
                         <td className="py-3.5 px-3">
                           <div className="text-gray-700 font-medium text-xs">{inv.dueDate}</div>
-                          {inv.status !== 'Paid' && (
+                          {inv.status !== 'Paid' && isCollectibleInvoice(inv) && (
                             <div className="mt-1">
                               <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold ${dunning.badgeColor}`}>
                                 {dunning.stageLabel}
@@ -1289,19 +1653,20 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-3 text-gray-600">
-                          <div>₹{inv.subtotal?.toLocaleString('en-IN')}</div>
+                        <td className="py-3.5 px-3 text-gray-600 tabular-nums">
+                          <div>{formatCurrencyAmount(inv.subtotal || 0, inv.currency)}</div>
                           {inv.discountAmount ? (
-                            <div className="text-[10px] text-emerald-600">-₹{inv.discountAmount.toLocaleString('en-IN')} disc.</div>
+                            <div className="text-[10px] text-emerald-600">-{formatCurrencyAmount(inv.discountAmount, inv.currency)} disc.</div>
                           ) : null}
                         </td>
-                        <td className="py-3.5 px-3 font-semibold text-gray-700">
-                          {inv.isGst !== false ? `₹${(inv.tax || 0).toLocaleString('en-IN')}` : '₹0 (Exempt)'}
+                        <td className="py-3.5 px-3 font-semibold text-gray-700 tabular-nums">
+                          {inv.isGst !== false ? formatCurrencyAmount(inv.tax || 0, inv.currency) : `${getCurrencySymbol(inv.currency)}0 (Exempt)`}
                         </td>
-                        <td className="py-3.5 px-3 font-extrabold text-gray-900">₹{inv.total.toLocaleString('en-IN')}</td>
+                        <td className="py-3.5 px-3 font-extrabold text-gray-900 tabular-nums">{formatCurrencyAmount(inv.total || 0, inv.currency)}</td>
                         <td className="py-3.5 px-3">
                           <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
                             inv.status === 'Paid' ? 'bg-emerald-100 text-emerald-800' :
+                            inv.status === 'Cancelled' ? 'bg-gray-200 text-gray-700' :
                             inv.status === 'Overdue' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
                           }`}>
                             {inv.status}
@@ -1309,9 +1674,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                            {inv.status !== 'Paid' && (
+                            {inv.status !== 'Paid' && isCollectibleInvoice(inv) && (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() => handleOpenRecordPaymentForInvoice(inv)}
                                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer"
                                 >
@@ -1326,14 +1692,39 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                                 >
                                   <MessageSquare size={11} /> WA
                                 </a>
-                                <a
-                                  href={dunning.mailtoUrl}
-                                  className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
-                                  title={`Send Email Reminder (${dunning.stageLabel})`}
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyRemittanceReminder(inv, dunning.whatsappMessage)}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                  title={`Copy Payment & Remittance Reminder (${dunning.stageLabel})`}
                                 >
-                                  <Mail size={11} /> Email
-                                </a>
+                                  <Copy size={11} /> Copy Msg
+                                </button>
                               </>
+                            )}
+                            {inv.isRecurring && inv.documentKind !== 'Credit Note' && (
+                              <button
+                                type="button"
+                                onClick={() => handleGenerateNextRecurring(inv)}
+                                className="px-2 py-1 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-800 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                title="Generate next recurring invoice now"
+                              >
+                                <Repeat size={11} /> Run Next
+                              </button>
+                            )}
+                            {inv.documentKind !== 'Credit Note' && inv.status !== 'Cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCreditNoteSource(inv);
+                                  setCreditNoteAmount(inv.total || 0);
+                                  setCreditNoteReason('Billing Adjustment / Scope Reduction');
+                                }}
+                                className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                title="Issue Credit Note"
+                              >
+                                <FileMinus size={11} /> Credit Note
+                              </button>
                             )}
                             <button
                               onClick={() => handleDownloadInvoicePdf(inv)}
@@ -1383,17 +1774,32 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
             </div>
 
             <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
-              <select
+              <CustomSelect
+                value={selectedClientFilter}
+                onChange={(val) => setSelectedClientFilter(val)}
+                ariaLabel="Filter payments by client"
+                className="w-full sm:w-auto min-w-[155px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Clients' },
+                  ...clients.map(c => ({ value: c.id, label: c.company || c.name }))
+                ]}
+              />
+
+              <CustomSelect
                 value={selectedPaymentMethod}
-                onChange={(e) => setSelectedPaymentMethod(e.target.value)}
-                className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
-              >
-                <option value="All">All Methods</option>
-                <option value="Bank Wire">Bank Wire</option>
-                <option value="Stripe">Stripe</option>
-                <option value="UPI">UPI</option>
-                <option value="PayPal">PayPal</option>
-              </select>
+                onChange={(val) => setSelectedPaymentMethod(val)}
+                ariaLabel="Filter payments by method"
+                className="w-full sm:w-auto min-w-[140px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Methods' },
+                  { value: 'Bank Wire', label: 'Bank Wire' },
+                  { value: 'Stripe', label: 'Stripe' },
+                  { value: 'UPI', label: 'UPI' },
+                  { value: 'PayPal', label: 'PayPal' },
+                ]}
+              />
 
               <button
                 onClick={() => exportService.exportToCsv('agx_payments', filteredPayments.map(p => ({
@@ -1445,13 +1851,24 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={() => setPaymentToDelete(p)}
-                          className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
-                          title="Delete Payment"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingPayment(p)}
+                            className="p-1 text-gray-400 hover:text-black rounded cursor-pointer"
+                            title="Edit Payment"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentToDelete(p)}
+                            className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
+                            title="Delete Payment"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1478,17 +1895,37 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
             </div>
 
             <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
-              <select
-                value={selectedExpenseCategory}
-                onChange={(e) => setSelectedExpenseCategory(e.target.value)}
-                className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
-              >
-                <option value="All">All Categories</option>
-                {EXPENSE_CATEGORIES.map(c => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+              <CustomSelect
+                value={selectedProjectFilter}
+                onChange={(val) => setSelectedProjectFilter(val)}
+                ariaLabel="Filter expenses by project"
+                className="w-full sm:w-auto min-w-[165px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Projects' },
+                  ...projects.map(p => ({ value: p.id, label: p.name }))
+                ]}
+              />
 
+              <CustomSelect
+                value={selectedExpenseCategory}
+                onChange={(val) => setSelectedExpenseCategory(val)}
+                ariaLabel="Filter expenses by category"
+                className="w-full sm:w-auto min-w-[150px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+                options={[
+                  { value: 'All', label: 'All Categories' },
+                  ...EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c })),
+                ]}
+              />
+
+              <button
+                type="button"
+                onClick={() => setIsExpenseCsvImportOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-100 cursor-pointer"
+              >
+                <Upload size={13} /> Import CSV
+              </button>
               <button
                 onClick={() => exportService.exportToCsv('agx_expenses', filteredExpenses.map(e => ({
                   Description: e.description,
@@ -1505,10 +1942,19 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="responsive-table overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider">
                 <tr>
+                  <th className="py-3.5 pl-4 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all expenses"
+                      checked={filteredExpenses.length > 0 && selectedExpenseIds.length === filteredExpenses.length}
+                      onChange={(e) => setSelectedExpenseIds(e.target.checked ? filteredExpenses.map(exp => exp.id) : [])}
+                      className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                    />
+                  </th>
                   <th className="py-3.5 px-4">Expense Description</th>
                   <th className="py-3.5 px-3">Category</th>
                   <th className="py-3.5 px-3">Vendor</th>
@@ -1521,13 +1967,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               <tbody className="divide-y divide-gray-100 text-gray-700">
                 {filteredExpenses.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-gray-400 text-xs">
+                    <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
                       No expenses logged matching criteria.
                     </td>
                   </tr>
                 ) : (
                   filteredExpenses.map((e) => (
                     <tr key={e.id} className="hover:bg-gray-50/80 transition-colors">
+                      <td className="py-3.5 pl-4" onClick={(ev) => ev.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select expense ${e.description}`}
+                          checked={selectedExpenseIds.includes(e.id)}
+                          onChange={(ev) => setSelectedExpenseIds(prev => ev.target.checked ? [...prev, e.id] : prev.filter(id => id !== e.id))}
+                          className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3.5 px-4 font-bold text-gray-900">{e.description}</td>
                       <td className="py-3.5 px-3">
                         <span className="px-2 py-0.5 rounded-full font-bold text-[10px] bg-gray-100 text-gray-800">
@@ -1539,13 +1994,24 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                       <td className="py-3.5 px-3 text-gray-500">{e.expenseDate}</td>
                       <td className="py-3.5 px-3 font-black text-rose-600">-₹{e.amount.toLocaleString('en-IN')}</td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={() => setExpenseToDelete(e)}
-                          className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
-                          title="Delete Expense"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingExpense(e)}
+                            className="p-1 text-gray-400 hover:text-black rounded cursor-pointer"
+                            title="Edit Expense"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExpenseToDelete(e)}
+                            className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
+                            title="Delete Expense"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1667,285 +2133,480 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
       )}
 
       {/* Create Invoice Modal */}
-      {isInvoiceModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-xl w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <div>
-                <h3 className="font-extrabold text-lg text-gray-900">Generate Client Invoice</h3>
-                <span className="text-xs text-gray-400">Issue GST Tax Invoice or Non-GST Commercial Invoice</span>
+      <NativeModal
+        isOpen={isInvoiceModalOpen}
+        onClose={() => setIsInvoiceModalOpen(false)}
+        titleId="create-invoice-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-xl w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+          <div>
+            <h3 id="create-invoice-modal-title" className="font-extrabold text-lg text-gray-900">Generate Client Invoice</h3>
+            <span className="text-xs text-gray-400">Issue GST Tax Invoice or Non-GST Commercial Invoice</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsInvoiceModalOpen(false)}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <form onSubmit={handleCreateInvoice} className="space-y-4 text-xs">
+          {/* Optional Import from Quotation */}
+          {quotations.filter(q => q.status !== 'Converted' && q.status !== 'Declined').length > 0 && (
+            <div className="p-3 bg-indigo-50/70 rounded-2xl border border-indigo-100 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-indigo-950 flex items-center gap-1.5 text-xs">
+                  <Sparkles size={13} className="text-indigo-600" />
+                  Import from Quotation
+                </span>
+                <span className="text-[10px] text-indigo-600 font-semibold">1-Click Auto-Fill</span>
               </div>
-              <button onClick={() => setIsInvoiceModalOpen(false)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
-            </div>
-            <form onSubmit={handleCreateInvoice} className="space-y-4 text-xs">
-              {/* Optional Import from Accepted Quotation */}
-              {quotations.filter(q => q.status === 'Accepted' || q.status === 'Sent').length > 0 && (
-                <div className="p-3 bg-indigo-50/70 rounded-2xl border border-indigo-100 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-indigo-950 flex items-center gap-1.5 text-xs">
-                      <Sparkles size={13} className="text-indigo-600" />
-                      Import from Quotation
-                    </span>
-                    <span className="text-[10px] text-indigo-600 font-semibold">1-Click Auto-Fill</span>
-                  </div>
-                  <select
-                    onChange={(e) => {
-                      const quote = quotations.find(q => q.id === e.target.value);
-                      if (quote) {
-                        const cl = clients.find(c => c.id === quote.clientId);
-                        const firstItem = quote.items[0];
-                        setNewInvoice({
-                          ...newInvoice,
-                          quotationId: quote.id,
-                          quotationNumber: quote.quotationNumber,
-                          discountAmount: quote.discountAmount || 0,
-                          clientId: quote.clientId || newInvoice.clientId,
-                          clientName: cl ? cl.company : (quote.companyName || quote.recipientName),
-                          clientGstin: cl?.gstTaxId || '',
-                          itemDesc: firstItem ? firstItem.description : quote.serviceTitle,
-                          itemPrice: quote.subtotal,
-                          isGst: quote.taxRate > 0,
-                          taxRate: quote.taxRate || 18,
-                          notes: `Converted from Quotation ${quote.quotationNumber}. Scope: ${quote.serviceTitle}`
-                        });
-                        toast.success('Quotation Imported', `Loaded details from ${quote.quotationNumber}`);
-                      }
-                    }}
-                    defaultValue=""
-                    className="w-full bg-white border border-indigo-200 text-xs font-semibold text-gray-800 rounded-xl p-2 outline-none cursor-pointer"
+              <CustomSelect
+                value={newInvoice.quotationId || ''}
+                onChange={(val) => {
+                  const quote = quotations.find(q => q.id === val);
+                  if (quote) {
+                    const cl = clients.find(c => c.id === quote.clientId);
+                    const firstItem = quote.items[0];
+                    const quoteIsGst = quote.isGst !== false && (quote.taxRate === undefined || quote.taxRate > 0);
+                    setNewInvoice({
+                      ...newInvoice,
+                      quotationId: quote.id,
+                      quotationNumber: quote.quotationNumber,
+                      currency: quote.currency || newInvoice.currency,
+                      discountAmount: quote.discountAmount || 0,
+                      clientId: quote.clientId || newInvoice.clientId,
+                      clientName: cl ? cl.company : (quote.companyName || quote.recipientName || quote.clientName),
+                      projectId: quote.projectId || newInvoice.projectId,
+                      projectName: quote.projectName || newInvoice.projectName,
+                      clientGstin: quote.clientGstin || cl?.gstTaxId || '',
+                      hsnSacCode: quote.hsnSacCode || newInvoice.hsnSacCode,
+                      items: quote.items && quote.items.length > 0
+                        ? quote.items.map(it => ({ ...it }))
+                        : [{
+                            description: quote.serviceTitle || firstItem?.description || 'Commercial Scope Delivery',
+                            quantity: 1,
+                            unitPrice: quote.subtotal || quote.total || 0,
+                            total: quote.subtotal || quote.total || 0,
+                            hsnSac: quote.hsnSacCode || newInvoice.hsnSacCode,
+                          }],
+                      isGst: quoteIsGst,
+                      gstType: quote.gstType || 'IGST',
+                      taxRate: quoteIsGst ? (quote.taxRate || 18) : 0,
+                      notes: `Converted from Quotation ${quote.quotationNumber}. Scope: ${quote.serviceTitle || quote.notes || ''}`
+                    });
+                    toast.success('Quotation Imported', `Loaded details from ${quote.quotationNumber}`);
+                  }
+                }}
+                ariaLabel="Import from Quotation"
+                placeholder="Select an active quotation to populate invoice..."
+                triggerClassName="bg-white border-indigo-200 text-xs font-semibold text-gray-800 p-2"
+                options={quotations
+                  .filter(q => q.status !== 'Converted' && q.status !== 'Declined')
+                  .map(q => ({
+                    value: q.id,
+                    label: `${q.quotationNumber} — ${q.companyName || q.recipientName || q.clientName} (${getCurrencySymbol(q.currency || newInvoice.currency)}${q.total.toLocaleString('en-IN')}) [${q.status}]`,
+                  }))}
+              />
+              {newInvoice.quotationNumber && (
+                <div className="flex items-center justify-between text-[11px] text-indigo-700 font-bold bg-white/70 px-2.5 py-1 rounded-lg border border-indigo-100">
+                  <span>Linked Quote: {newInvoice.quotationNumber}</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewInvoice({ ...newInvoice, quotationId: undefined, quotationNumber: undefined })}
+                    className="text-gray-400 hover:text-rose-600 text-[10px] cursor-pointer"
                   >
-                    <option value="" disabled>Select an active quotation to populate invoice...</option>
-                    {quotations.filter(q => q.status !== 'Converted').map(q => (
-                      <option key={q.id} value={q.id}>
-                        {q.quotationNumber} — {q.companyName || q.recipientName} (₹{q.total.toLocaleString('en-IN')}) [{q.status}]
-                      </option>
-                    ))}
-                  </select>
-                  {newInvoice.quotationNumber && (
-                    <div className="flex items-center justify-between text-[11px] text-indigo-700 font-bold bg-white/70 px-2.5 py-1 rounded-lg border border-indigo-100">
-                      <span>Linked Quote: {newInvoice.quotationNumber}</span>
-                      <button
-                        type="button"
-                        onClick={() => setNewInvoice({ ...newInvoice, quotationId: undefined, quotationNumber: undefined })}
-                        className="text-gray-400 hover:text-rose-600 text-[10px]"
-                      >
-                        Detach
-                      </button>
-                    </div>
-                  )}
+                    Detach
+                  </button>
                 </div>
               )}
+            </div>
+          )}
 
-              {/* GST vs Non-GST Selector */}
-              <div className="p-3 bg-gray-50 rounded-2xl border border-gray-200/80 space-y-2">
-                <label className="block font-bold text-gray-800 text-xs">Invoice Billing Format *</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setNewInvoice({ ...newInvoice, isGst: true, taxRate: 18, gstType: 'IGST' })}
-                    className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                      newInvoice.isGst
-                        ? 'bg-black text-white shadow-md'
-                        : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
-                    }`}
-                  >
-                    <Building size={14} className={newInvoice.isGst ? 'text-[#CCFF00]' : 'text-gray-400'} />
-                    <span>GST Tax Invoice</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewInvoice({ ...newInvoice, isGst: false, taxRate: 0 })}
-                    className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                      !newInvoice.isGst
-                        ? 'bg-black text-white shadow-md'
-                        : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
-                    }`}
-                  >
-                    <FileText size={14} className={!newInvoice.isGst ? 'text-[#CCFF00]' : 'text-gray-400'} />
-                    <span>Non-GST Invoice</span>
-                  </button>
+          {/* GST vs Non-GST Selector */}
+          <div className="p-3 bg-gray-50 rounded-2xl border border-gray-200/80 space-y-2">
+            <label className="block font-bold text-gray-800 text-xs">Invoice Billing Format *</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setNewInvoice({ ...newInvoice, isGst: true, taxRate: 18, gstType: 'IGST' })}
+                className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  newInvoice.isGst
+                    ? 'bg-black text-white shadow-md'
+                    : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
+                }`}
+              >
+                <Building size={14} className={newInvoice.isGst ? 'text-[#CCFF00]' : 'text-gray-400'} />
+                <span>GST Tax Invoice</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewInvoice({ ...newInvoice, isGst: false, taxRate: 0 })}
+                className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  !newInvoice.isGst
+                    ? 'bg-black text-white shadow-md'
+                    : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
+                }`}
+              >
+                <FileText size={14} className={!newInvoice.isGst ? 'text-[#CCFF00]' : 'text-gray-400'} />
+                <span>Non-GST Invoice</span>
+              </button>
+            </div>
+
+            {newInvoice.isGst ? (
+              <div className="pt-2 border-t border-gray-200/60 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <div>
+                  <label className="block font-bold text-gray-600 mb-1 text-[11px]">GST Supply Type</label>
+                  <CustomSelect
+                    value={newInvoice.gstType || 'IGST'}
+                    onChange={(val) => setNewInvoice({ ...newInvoice, gstType: val as GstType })}
+                    ariaLabel="GST Supply Type"
+                    triggerClassName="bg-white border-gray-200 text-xs p-2"
+                    options={[
+                      { value: 'IGST', label: 'Inter-State (IGST)' },
+                      { value: 'CGST_SGST', label: 'Intra-State (CGST+SGST)' },
+                    ]}
+                  />
                 </div>
-
-                {newInvoice.isGst ? (
-                  <div className="pt-2 border-t border-gray-200/60 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <label className="block font-bold text-gray-600 mb-1 text-[11px]">GST Supply Type</label>
-                      <select
-                        value={newInvoice.gstType}
-                        onChange={(e) => setNewInvoice({ ...newInvoice, gstType: e.target.value as GstType })}
-                        className="w-full bg-white border border-gray-200 rounded-xl p-2 text-xs outline-none cursor-pointer"
-                      >
-                        <option value="IGST">Inter-State (IGST)</option>
-                        <option value="CGST_SGST">Intra-State (CGST+SGST)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-bold text-gray-600 mb-1 text-[11px]">Tax Rate</label>
-                      <select
-                        value={newInvoice.taxRate}
-                        onChange={(e) => setNewInvoice({ ...newInvoice, taxRate: Number(e.target.value) })}
-                        className="w-full bg-white border border-gray-200 rounded-xl p-2 text-xs outline-none cursor-pointer font-bold"
-                      >
-                        <option value={18}>18% GST (Standard)</option>
-                        <option value={12}>12% GST</option>
-                        <option value={5}>5% GST</option>
-                        <option value={28}>28% GST</option>
-                        <option value={0}>0% (Exempt)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-bold text-gray-600 mb-1 text-[11px]">Client GSTIN</label>
-                      <input
-                        type="text"
-                        value={newInvoice.clientGstin}
-                        onChange={(e) => setNewInvoice({ ...newInvoice, clientGstin: e.target.value })}
-                        placeholder="e.g. 29ABCDE1234F1Z5"
-                        className="w-full bg-white border border-gray-200 rounded-xl p-2 text-xs outline-none font-mono uppercase"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="pt-2 border-t border-gray-200/60">
-                    <span className="text-[11px] text-gray-500 block">
-                      ✨ <strong>Non-GST Commercial Invoice:</strong> 0% tax applied. Suitable for international export of services under LUT, unregistered entities, or non-taxable supply.
-                    </span>
-                  </div>
-                )}
+                <div>
+                  <label className="block font-bold text-gray-600 mb-1 text-[11px]">Tax Rate</label>
+                  <CustomSelect
+                    value={String(newInvoice.taxRate)}
+                    onChange={(val) => setNewInvoice({ ...newInvoice, taxRate: Number(val) })}
+                    ariaLabel="Tax Rate"
+                    triggerClassName="bg-white border-gray-200 text-xs p-2 font-bold"
+                    options={[
+                      { value: '18', label: '18% GST (Standard)' },
+                      { value: '12', label: '12% GST' },
+                      { value: '5', label: '5% GST' },
+                      { value: '28', label: '28% GST' },
+                      { value: '0', label: '0% (Exempt)' },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-600 mb-1 text-[11px]">Client GSTIN</label>
+                  <input
+                    type="text"
+                    value={newInvoice.clientGstin}
+                    onChange={(e) => setNewInvoice({ ...newInvoice, clientGstin: e.target.value })}
+                    placeholder="e.g. 29ABCDE1234F1Z5"
+                    className="w-full bg-white border border-gray-200 rounded-xl p-2 text-xs outline-none focus:border-black font-mono uppercase"
+                  />
+                </div>
               </div>
+            ) : (
+              <div className="pt-2 border-t border-gray-200/60">
+                <span className="text-[11px] text-gray-500 block">
+                  ✨ <strong>Non-GST Commercial Invoice:</strong> 0% tax applied. Suitable for international export of services under LUT, unregistered entities, or non-taxable supply.
+                </span>
+              </div>
+            )}
+          </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Invoice Number *</label>
+              <input type="text" required value={newInvoice.invoiceNumber} onChange={(e) => setNewInvoice({ ...newInvoice, invoiceNumber: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black font-mono text-xs" />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Currency</label>
+              <CustomSelect
+                value={newInvoice.currency || 'INR'}
+                onChange={(val) => setNewInvoice({ ...newInvoice, currency: val as Currency })}
+                ariaLabel="Invoice Currency"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 font-bold text-xs"
+                options={[
+                  { value: 'INR', label: '₹ INR (India)' },
+                  { value: 'USD', label: '$ USD (Global)' },
+                  { value: 'EUR', label: '€ EUR (Europe)' },
+                  { value: 'GBP', label: '£ GBP (UK)' },
+                  { value: 'AED', label: 'AED (UAE)' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Client Account *</label>
+              <CustomSelect
+                value={newInvoice.clientId}
+                onChange={(val) => {
+                  const c = clients.find(cl => cl.id === val);
+                  const clientProjects = projects.filter(p => p.clientId === val);
+                  setNewInvoice({
+                    ...newInvoice,
+                    clientId: val,
+                    clientName: c ? c.company : '',
+                    clientGstin: c?.gstTaxId || '',
+                    isGst: c?.gstTaxId ? true : newInvoice.isGst,
+                    projectId: clientProjects[0]?.id || '',
+                    projectName: clientProjects[0]?.name || ''
+                  });
+                }}
+                ariaLabel="Client Account"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={clients.map(c => ({ value: c.id, label: c.company }))}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Project Allocation</label>
+              <CustomSelect
+                value={newInvoice.projectId || ''}
+                onChange={(val) => {
+                  const p = projects.find(pr => pr.id === val);
+                  setNewInvoice({ ...newInvoice, projectId: val, projectName: p ? p.name : '' });
+                }}
+                ariaLabel="Project Allocation"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={[
+                  { value: '', label: 'General Retainer / No Project' },
+                  ...projects
+                    .filter(p => !newInvoice.clientId || p.clientId === newInvoice.clientId)
+                    .map(p => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Due Date</label>
+              <CustomDatePicker
+                ariaLabel="Due Date"
+                value={newInvoice.dueDate}
+                onChange={(val) => setNewInvoice({ ...newInvoice, dueDate: val })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="block font-bold text-gray-700">Invoice Line Items *</label>
+              <button
+                type="button"
+                onClick={() => setNewInvoice(prev => ({
+                  ...prev,
+                  items: [
+                    ...prev.items,
+                    { description: 'Additional Sprint / Service', quantity: 1, unitPrice: 5000, total: 5000, hsnSac: prev.hsnSacCode || '998313' }
+                  ]
+                }))}
+                className="px-2.5 py-1 rounded-lg bg-gray-900 text-[#CCFF00] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Plus size={12} /> Add Line Item
+              </button>
+            </div>
+            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+              {newInvoice.items.map((item, idx) => (
+                <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 bg-gray-50 rounded-xl border border-gray-200 items-center">
+                  <div className="sm:col-span-6">
+                    <input
+                      type="text"
+                      required
+                      aria-label={`Line item ${idx + 1} description`}
+                      value={item.description}
+                      onChange={(e) => setNewInvoice(prev => ({
+                        ...prev,
+                        items: prev.items.map((row, rIdx) => rIdx === idx ? { ...row, description: e.target.value } : row)
+                      }))}
+                      placeholder="Deliverable description"
+                      className="w-full bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 outline-none focus:border-black"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      aria-label={`Line item ${idx + 1} quantity`}
+                      value={item.quantity}
+                      onChange={(e) => {
+                        const qty = Math.max(1, Number(e.target.value) || 1);
+                        setNewInvoice(prev => ({
+                          ...prev,
+                          items: prev.items.map((row, rIdx) => rIdx === idx ? { ...row, quantity: qty, total: qty * row.unitPrice } : row)
+                        }));
+                      }}
+                      className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-center outline-none focus:border-black tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <input
+                      type="number"
+                      min="0"
+                      required
+                      aria-label={`Line item ${idx + 1} unit price`}
+                      value={item.unitPrice}
+                      onChange={(e) => {
+                        const price = Math.max(0, Number(e.target.value) || 0);
+                        setNewInvoice(prev => ({
+                          ...prev,
+                          items: prev.items.map((row, rIdx) => rIdx === idx ? { ...row, unitPrice: price, total: row.quantity * price } : row)
+                        }));
+                      }}
+                      className="w-full bg-white border border-gray-200 rounded-lg px-2 py-1.5 text-right outline-none focus:border-black tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-1 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={newInvoice.items.length <= 1}
+                      aria-label={`Remove item ${idx + 1}`}
+                      onClick={() => setNewInvoice(prev => ({
+                        ...prev,
+                        items: prev.items.length > 1 ? prev.items.filter((_, rIdx) => rIdx !== idx) : prev.items
+                      }))}
+                      className="p-1 text-gray-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {(() => {
+            const sym = getCurrencySymbol(newInvoice.currency);
+            const itemsSubtotal = newInvoice.items.reduce((s, it) => s + (Math.max(1, Number(it.quantity) || 1) * Math.max(0, Number(it.unitPrice) || 0)), 0);
+            const netSub = Math.max(0, itemsSubtotal - (newInvoice.discountAmount || 0));
+            const taxVal = newInvoice.isGst ? Math.round(netSub * ((newInvoice.taxRate || 0) / 100)) : 0;
+            return (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Invoice Number *</label>
-                  <input type="text" required value={newInvoice.invoiceNumber} onChange={(e) => setNewInvoice({ ...newInvoice, invoiceNumber: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black font-mono text-xs" />
+                  <label className="block font-bold text-gray-700 mb-1">Subtotal ({sym})</label>
+                  <div className="w-full bg-gray-100 border border-gray-200 rounded-xl p-2.5 font-bold text-gray-900 tabular-nums">
+                    {sym}{itemsSubtotal.toLocaleString('en-IN')}
+                  </div>
                 </div>
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Currency</label>
-                  <select
-                    value={newInvoice.currency}
-                    onChange={(e) => setNewInvoice({ ...newInvoice, currency: e.target.value as Currency })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer font-bold text-xs"
-                  >
-                    <option value="INR">₹ INR (India)</option>
-                    <option value="USD">$ USD (Global)</option>
-                    <option value="EUR">€ EUR (Europe)</option>
-                    <option value="GBP">£ GBP (UK)</option>
-                  </select>
+                  <label className="block font-bold text-gray-700 mb-1">Discount ({sym})</label>
+                  <input type="number" min="0" value={newInvoice.discountAmount} onChange={(e) => setNewInvoice({ ...newInvoice, discountAmount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums" />
                 </div>
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Client Account *</label>
-                  <select
-                    value={newInvoice.clientId}
-                    onChange={(e) => {
-                      const c = clients.find(cl => cl.id === e.target.value);
-                      const clientProjects = projects.filter(p => p.clientId === e.target.value);
-                      setNewInvoice({
-                        ...newInvoice,
-                        clientId: e.target.value,
-                        clientName: c ? c.company : '',
-                        clientGstin: c?.gstTaxId || '',
-                        isGst: c?.gstTaxId ? true : newInvoice.isGst,
-                        projectId: clientProjects[0]?.id || '',
-                        projectName: clientProjects[0]?.name || ''
-                      });
-                    }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {clients.map(c => (<option key={c.id} value={c.id}>{c.company}</option>))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Project Allocation</label>
-                  <select
-                    value={newInvoice.projectId}
-                    onChange={(e) => {
-                      const p = projects.find(pr => pr.id === e.target.value);
-                      setNewInvoice({ ...newInvoice, projectId: e.target.value, projectName: p ? p.name : '' });
-                    }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="">General Retainer / No Project</option>
-                    {projects.filter(p => !newInvoice.clientId || p.clientId === newInvoice.clientId).map(p => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Due Date</label>
-                  <input type="date" value={newInvoice.dueDate} onChange={(e) => setNewInvoice({ ...newInvoice, dueDate: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Line Item Description *</label>
-                <input type="text" required value={newInvoice.itemDesc} onChange={(e) => setNewInvoice({ ...newInvoice, itemDesc: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Subtotal (₹) *</label>
-                  <input type="number" required value={newInvoice.itemPrice} onChange={(e) => setNewInvoice({ ...newInvoice, itemPrice: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Discount (₹)</label>
-                  <input type="number" min="0" value={newInvoice.discountAmount} onChange={(e) => setNewInvoice({ ...newInvoice, discountAmount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Grand Total (₹)</label>
-                  <div className="w-full bg-gray-100 border border-gray-200 rounded-xl p-2.5 font-black text-gray-900 flex justify-between items-center">
-                    {(() => {
-                      const netSub = Math.max(0, newInvoice.itemPrice - (newInvoice.discountAmount || 0));
-                      const taxVal = newInvoice.isGst ? Math.round(netSub * ((newInvoice.taxRate || 0) / 100)) : 0;
-                      return (
-                        <>
-                          <span>₹{(netSub + taxVal).toLocaleString('en-IN')}</span>
-                          <span className="text-[10px] text-gray-500 font-normal">
-                            {newInvoice.isGst ? `incl. ₹${taxVal.toLocaleString('en-IN')} GST` : '0% Tax'}
-                          </span>
-                        </>
-                      );
-                    })()}
+                  <label className="block font-bold text-gray-700 mb-1">Grand Total ({sym})</label>
+                  <div className="w-full bg-gray-100 border border-gray-200 rounded-xl p-2.5 font-black text-gray-900 flex justify-between items-center gap-1.5">
+                    <span className="tabular-nums">{sym}{(netSub + taxVal).toLocaleString('en-IN')}</span>
+                    <span className="text-[10px] text-gray-500 font-normal">
+                      {newInvoice.isGst ? `incl. ${sym}${taxVal.toLocaleString('en-IN')} GST` : '0% Tax'}
+                    </span>
                   </div>
                 </div>
               </div>
+            );
+          })()}
 
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsInvoiceModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold shadow-md cursor-pointer">Generate & Send Invoice</button>
+          {/* Recurring Retainer Option */}
+          <div className="p-3 bg-violet-50/60 border border-violet-200/70 rounded-2xl space-y-2.5">
+            <label className="flex items-center justify-between cursor-pointer">
+              <div>
+                <span className="font-bold text-gray-900 flex items-center gap-1.5 text-xs">
+                  <Repeat size={13} className="text-violet-600" /> Recurring Retainer Billing
+                </span>
+                <span className="text-[10px] text-gray-500 block">Schedule monthly, quarterly, or yearly invoice cycles</span>
               </div>
-            </form>
-          </motion.div>
-        </div>
-      )}
+              <input
+                type="checkbox"
+                checked={Boolean(newInvoice.isRecurring)}
+                onChange={(e) => setNewInvoice({
+                  ...newInvoice,
+                  isRecurring: e.target.checked,
+                  nextRecurringDate: e.target.checked
+                    ? (newInvoice.nextRecurringDate || computeNextCycleDate(newInvoice.issueDate, newInvoice.recurringInterval))
+                    : ''
+                })}
+                className="w-4 h-4 rounded accent-violet-600 cursor-pointer"
+              />
+            </label>
+            {newInvoice.isRecurring && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-violet-200/60">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1 text-[11px]">Billing Interval</label>
+                  <CustomSelect
+                    value={newInvoice.recurringInterval}
+                    onChange={(val) => {
+                      const nextInt = val as 'Monthly' | 'Quarterly' | 'Yearly';
+                      setNewInvoice({
+                        ...newInvoice,
+                        recurringInterval: nextInt,
+                        nextRecurringDate: computeNextCycleDate(newInvoice.issueDate, nextInt)
+                      });
+                    }}
+                    ariaLabel="Recurring Interval"
+                    triggerClassName="bg-white border-gray-200 text-xs p-2"
+                    options={[
+                      { value: 'Monthly', label: 'Monthly' },
+                      { value: 'Quarterly', label: 'Quarterly' },
+                      { value: 'Yearly', label: 'Yearly' }
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1 text-[11px]">Next Invoice Date</label>
+                  <CustomDatePicker
+                    ariaLabel="Next Invoice Date"
+                    value={newInvoice.nextRecurringDate}
+                    onChange={(val) => setNewInvoice({ ...newInvoice, nextRecurringDate: val })}
+                    triggerClassName="bg-white"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
+            <button type="button" onClick={() => setIsInvoiceModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+            <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold shadow-md cursor-pointer">Generate & Send Invoice</button>
+          </div>
+        </form>
+      </NativeModal>
 
       {/* Edit Invoice Modal */}
-      {editingInvoice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
+      <NativeModal
+        isOpen={!!editingInvoice}
+        onClose={() => setEditingInvoice(null)}
+        titleId="edit-invoice-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        {editingInvoice && (
+          <>
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div>
-                <h3 className="font-extrabold text-lg text-gray-900">Edit Invoice</h3>
+                <h3 id="edit-invoice-modal-title" className="font-extrabold text-lg text-gray-900">Edit Invoice</h3>
                 <span className="text-xs text-gray-400">{editingInvoice.invoiceNumber}</span>
               </div>
-              <button onClick={() => setEditingInvoice(null)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
+              <button
+                type="button"
+                onClick={() => setEditingInvoice(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
             </div>
             <form onSubmit={handleSaveEditInvoice} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Invoice Number</label>
                   <input type="text" value={editingInvoice.invoiceNumber} onChange={(e) => setEditingInvoice({ ...editingInvoice, invoiceNumber: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Status</label>
-                  <select value={editingInvoice.status} onChange={(e) => setEditingInvoice({ ...editingInvoice, status: e.target.value as InvoiceStatus })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer">
-                    <option value="Draft">Draft</option>
-                    <option value="Sent">Sent</option>
-                    <option value="Paid">Paid</option>
-                    <option value="Overdue">Overdue</option>
-                    <option value="Cancelled">Cancelled</option>
-                  </select>
+                  <CustomSelect
+                    value={editingInvoice.status}
+                    onChange={(val) => setEditingInvoice({ ...editingInvoice, status: val as InvoiceStatus })}
+                    ariaLabel="Invoice Status"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                    options={[
+                      { value: 'Draft', label: 'Draft' },
+                      { value: 'Sent', label: 'Sent' },
+                      { value: 'Paid', label: 'Paid' },
+                      { value: 'Overdue', label: 'Overdue' },
+                      { value: 'Cancelled', label: 'Cancelled' },
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -1955,7 +2616,15 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                   <span className="font-bold text-gray-800">Invoice Classification</span>
                   <button
                     type="button"
-                    onClick={() => setEditingInvoice({ ...editingInvoice, isGst: !editingInvoice.isGst })}
+                    onClick={() => {
+                      const nextIsGst = editingInvoice.isGst === false;
+                      setEditingInvoice({
+                        ...editingInvoice,
+                        isGst: nextIsGst,
+                        taxRate: nextIsGst ? (editingInvoice.taxRate || 18) : 0,
+                        gstType: nextIsGst ? (editingInvoice.gstType || 'IGST') : undefined
+                      });
+                    }}
                     className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                       editingInvoice.isGst !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-200 text-gray-800'
                     }`}
@@ -1965,163 +2634,374 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              {/* Editable Line Items in Edit Invoice Modal */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-gray-700">Line Items</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingInvoice(prev => prev ? {
+                      ...prev,
+                      items: [...(prev.items || []), { description: 'Deliverable Item', quantity: 1, unitPrice: 0, total: 0 }]
+                    } : null)}
+                    className="px-2 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus size={11} /> Add Item
+                  </button>
+                </div>
+                {(editingInvoice.items || []).map((it, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center bg-gray-50 p-2 rounded-xl border border-gray-200">
+                    <input
+                      type="text"
+                      value={it.description}
+                      onChange={(e) => setEditingInvoice(prev => prev ? {
+                        ...prev,
+                        items: (prev.items || []).map((row, rIdx) => rIdx === idx ? { ...row, description: e.target.value } : row)
+                      } : null)}
+                      className="col-span-6 bg-white border border-gray-200 rounded-lg px-2 py-1 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      value={it.quantity}
+                      onChange={(e) => {
+                        const qty = Math.max(1, Number(e.target.value) || 1);
+                        setEditingInvoice(prev => prev ? {
+                          ...prev,
+                          items: (prev.items || []).map((row, rIdx) => rIdx === idx ? { ...row, quantity: qty, total: qty * row.unitPrice } : row)
+                        } : null);
+                      }}
+                      className="col-span-2 bg-white border border-gray-200 rounded-lg px-1.5 py-1 text-center text-xs tabular-nums"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      value={it.unitPrice}
+                      onChange={(e) => {
+                        const unitPrice = Math.max(0, Number(e.target.value) || 0);
+                        setEditingInvoice(prev => prev ? {
+                          ...prev,
+                          items: (prev.items || []).map((row, rIdx) => rIdx === idx ? { ...row, unitPrice, total: row.quantity * unitPrice } : row)
+                        } : null);
+                      }}
+                      className="col-span-3 bg-white border border-gray-200 rounded-lg px-2 py-1 text-right text-xs tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove line ${idx + 1}`}
+                      disabled={(editingInvoice.items || []).length <= 1}
+                      onClick={() => setEditingInvoice(prev => prev && (prev.items || []).length > 1 ? {
+                        ...prev,
+                        items: (prev.items || []).filter((_, rIdx) => rIdx !== idx)
+                      } : prev)}
+                      className="col-span-1 text-gray-400 hover:text-rose-600 disabled:opacity-30 flex justify-center cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Subtotal (₹)</label>
-                  <input type="number" value={editingInvoice.subtotal} onChange={(e) => setEditingInvoice({ ...editingInvoice, subtotal: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                  <label className="block font-bold text-gray-700 mb-1">Calculated Subtotal ({getCurrencySymbol(editingInvoice.currency)})</label>
+                  <div className="w-full bg-gray-100 border border-gray-200 rounded-xl p-2.5 font-bold text-gray-900 tabular-nums">
+                    {formatCurrencyAmount(
+                      (editingInvoice.items && editingInvoice.items.length > 0)
+                        ? editingInvoice.items.reduce((s, it) => s + (Math.max(1, Number(it.quantity) || 1) * Math.max(0, Number(it.unitPrice) || 0)), 0)
+                        : Number(editingInvoice.subtotal || 0),
+                      editingInvoice.currency
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Due Date</label>
-                  <input type="date" value={editingInvoice.dueDate} onChange={(e) => setEditingInvoice({ ...editingInvoice, dueDate: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                  <CustomDatePicker
+                    ariaLabel="Due Date"
+                    value={editingInvoice.dueDate}
+                    onChange={(val) => setEditingInvoice({ ...editingInvoice, dueDate: val })}
+                  />
                 </div>
               </div>
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+              {/* Recurring Settings & Reminder Log in Edit Modal */}
+              <div className="p-3 bg-violet-50/50 border border-violet-200/60 rounded-2xl space-y-2">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="font-bold text-gray-800 flex items-center gap-1.5 text-xs">
+                    <Repeat size={13} className="text-violet-600" /> Recurring Retainer Schedule
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingInvoice.isRecurring)}
+                    onChange={(e) => setEditingInvoice({
+                      ...editingInvoice,
+                      isRecurring: e.target.checked,
+                      recurringInterval: editingInvoice.recurringInterval || 'Monthly',
+                      nextRecurringDate: e.target.checked
+                        ? (editingInvoice.nextRecurringDate || computeNextCycleDate(editingInvoice.issueDate, editingInvoice.recurringInterval || 'Monthly'))
+                        : undefined
+                    })}
+                    className="w-4 h-4 rounded accent-violet-600 cursor-pointer"
+                  />
+                </label>
+                {editingInvoice.isRecurring && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-violet-200/50">
+                    <CustomSelect
+                      value={editingInvoice.recurringInterval || 'Monthly'}
+                      onChange={(val) => setEditingInvoice({
+                        ...editingInvoice,
+                        recurringInterval: val as 'Monthly' | 'Quarterly' | 'Yearly'
+                      })}
+                      ariaLabel="Edit Recurring Interval"
+                      triggerClassName="bg-white border-gray-200 text-xs p-2"
+                      options={[
+                        { value: 'Monthly', label: 'Monthly' },
+                        { value: 'Quarterly', label: 'Quarterly' },
+                        { value: 'Yearly', label: 'Yearly' }
+                      ]}
+                    />
+                    <CustomDatePicker
+                      ariaLabel="Next Recurring Date"
+                      value={editingInvoice.nextRecurringDate || ''}
+                      onChange={(val) => setEditingInvoice({ ...editingInvoice, nextRecurringDate: val })}
+                      triggerClassName="bg-white"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {editingInvoice.reminderHistory && editingInvoice.reminderHistory.length > 0 && (
+                <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-1.5">
+                  <div className="font-bold text-slate-800 text-[11px] uppercase tracking-wider">
+                    Remittance Reminder Log ({editingInvoice.reminderHistory.length})
+                  </div>
+                  <div className="space-y-1 max-h-28 overflow-y-auto">
+                    {editingInvoice.reminderHistory.map((rm, idx) => (
+                      <div key={idx} className="text-[11px] text-slate-600 flex items-center justify-between">
+                        <span>{rm.note || rm.channel}</span>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          {new Date(rm.sentAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
                 <button type="button" onClick={() => setEditingInvoice(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white font-bold shadow-md cursor-pointer">Save Changes</button>
               </div>
             </form>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* Record Payment Modal */}
-      {isPaymentModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Record Incoming Payment</h3>
-              <button onClick={() => setIsPaymentModalOpen(false)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
-            </div>
-            <form onSubmit={handleRecordPayment} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Client Account *</label>
-                  <select
-                    value={newPayment.clientId}
-                    onChange={(e) => {
-                      const c = clients.find(cl => cl.id === e.target.value);
-                      const clientInvoices = invoices.filter(i => i.clientId === e.target.value && i.status !== 'Paid');
-                      setNewPayment({
-                        ...newPayment,
-                        clientId: e.target.value,
-                        clientName: c ? c.company : '',
-                        invoiceId: clientInvoices[0]?.id || '',
-                        amount: clientInvoices[0]?.total || 15000
-                      });
-                    }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {clients.map(c => (<option key={c.id} value={c.id}>{c.company}</option>))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Amount (₹) *</label>
-                  <input type="number" required value={newPayment.amount} onChange={(e) => setNewPayment({ ...newPayment, amount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Linked Invoice</label>
-                <select
-                  value={newPayment.invoiceId}
-                  onChange={(e) => {
-                    const inv = invoices.find(i => i.id === e.target.value);
-                    setNewPayment({
-                      ...newPayment,
-                      invoiceId: e.target.value,
-                      amount: inv ? inv.total : newPayment.amount
-                    });
-                  }}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                >
-                  <option value="">Direct Client Payment / No Invoice</option>
-                  {invoices.filter(i => !newPayment.clientId || i.clientId === newPayment.clientId).map(i => (
-                    <option key={i.id} value={i.id}>{i.invoiceNumber} - ₹{i.total.toLocaleString('en-IN')} ({i.status})</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Payment Method</label>
-                  <select value={newPayment.paymentMethod} onChange={(e) => setNewPayment({ ...newPayment, paymentMethod: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer">
-                    <option value="Bank Wire">Bank Wire</option>
-                    <option value="Stripe">Stripe</option>
-                    <option value="UPI">UPI</option>
-                    <option value="PayPal">PayPal</option>
-                    <option value="Cash">Cash</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Transaction Ref ID</label>
-                  <input type="text" value={newPayment.transactionId} onChange={(e) => setNewPayment({ ...newPayment, transactionId: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsPaymentModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-md cursor-pointer">Confirm Payment</button>
-              </div>
-            </form>
-          </motion.div>
+      <NativeModal
+        isOpen={isPaymentModalOpen}
+        onClose={() => setIsPaymentModalOpen(false)}
+        titleId="record-payment-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+          <h3 id="record-payment-modal-title" className="font-extrabold text-lg text-gray-900">Record Incoming Payment</h3>
+          <button
+            type="button"
+            onClick={() => setIsPaymentModalOpen(false)}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+          >
+            <X size={18} />
+          </button>
         </div>
-      )}
+        <form onSubmit={handleRecordPayment} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Client Account *</label>
+              <CustomSelect
+                value={newPayment.clientId}
+                onChange={(val) => {
+                  const c = clients.find(cl => cl.id === val);
+                  const clientInvoices = invoices.filter(i => i.clientId === val && i.status !== 'Paid');
+                  const firstInv = clientInvoices[0];
+                  const rem = firstInv ? Math.max(0, (firstInv.total || 0) - (firstInv.paidAmount || 0)) : 0;
+                  const proj = projects.find(p => p.id === (firstInv?.projectId || ''));
+                  setNewPayment({
+                    ...newPayment,
+                    clientId: val,
+                    clientName: c ? c.company : '',
+                    invoiceId: firstInv?.id || '',
+                    projectId: firstInv?.projectId || proj?.id || '',
+                    projectName: firstInv?.projectName || proj?.name || '',
+                    amount: rem > 0 ? rem : (firstInv?.total || 15000)
+                  });
+                }}
+                ariaLabel="Client Account"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={clients.map(c => ({ value: c.id, label: c.company }))}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Amount (₹) *</label>
+              <input type="number" required value={newPayment.amount} onChange={(e) => setNewPayment({ ...newPayment, amount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">Linked Invoice</label>
+            <CustomSelect
+              value={newPayment.invoiceId}
+              onChange={(val) => {
+                const inv = invoices.find(i => i.id === val);
+                const rem = inv ? Math.max(0, (inv.total || 0) - (inv.paidAmount || 0)) : 0;
+                const proj = projects.find(p => p.id === (inv?.projectId || ''));
+                setNewPayment({
+                  ...newPayment,
+                  invoiceId: val,
+                  projectId: inv ? (inv.projectId || '') : newPayment.projectId,
+                  projectName: inv ? (inv.projectName || proj?.name || '') : newPayment.projectName,
+                  amount: inv ? (rem > 0 ? rem : inv.total) : newPayment.amount
+                });
+              }}
+              ariaLabel="Linked Invoice"
+              triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+              options={[
+                { value: '', label: 'Direct Client Payment / No Invoice' },
+                ...invoices
+                  .filter(i => !newPayment.clientId || i.clientId === newPayment.clientId)
+                  .map(i => ({
+                    value: i.id,
+                    label: `${i.invoiceNumber} - ${getCurrencySymbol(i.currency)}${i.total.toLocaleString('en-IN')} (${i.status})`,
+                  })),
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Payment Method</label>
+              <CustomSelect
+                value={newPayment.paymentMethod}
+                onChange={(val) => setNewPayment({ ...newPayment, paymentMethod: val })}
+                ariaLabel="Payment Method"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={[
+                  { value: 'Bank Wire', label: 'Bank Wire' },
+                  { value: 'Stripe', label: 'Stripe' },
+                  { value: 'UPI', label: 'UPI' },
+                  { value: 'PayPal', label: 'PayPal' },
+                  { value: 'Cash', label: 'Cash' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Transaction Ref ID</label>
+              <input type="text" value={newPayment.transactionId} onChange={(e) => setNewPayment({ ...newPayment, transactionId: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Payment Date</label>
+              <CustomDatePicker
+                ariaLabel="Payment Date"
+                required
+                value={newPayment.paymentDate}
+                onChange={(val) => setNewPayment({ ...newPayment, paymentDate: val })}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Payment Notes / UTR Remark</label>
+              <input type="text" value={newPayment.notes} onChange={(e) => setNewPayment({ ...newPayment, notes: e.target.value })} placeholder="e.g. Advance settled via NEFT" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
+            <button type="button" onClick={() => setIsPaymentModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+            <button type="submit" className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-md cursor-pointer">Confirm Payment</button>
+          </div>
+        </form>
+      </NativeModal>
 
       {/* Add Expense Modal */}
-      {isExpenseModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Record Operational Expense</h3>
-              <button onClick={() => setIsExpenseModalOpen(false)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
-            </div>
-            <form onSubmit={handleCreateExpense} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Category</label>
-                  <select value={newExpense.category} onChange={(e) => setNewExpense({ ...newExpense, category: e.target.value as ExpenseCategory })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer">
-                    <option value="Developer Cost">Developer Cost</option>
-                    <option value="SaaS Tools">SaaS Tools / APIs</option>
-                    <option value="Infrastructure/Cloud">Cloud & Database</option>
-                    <option value="Marketing/Ads">Marketing / Ads</option>
-                    <option value="Office">Office / Misc</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Amount (₹) *</label>
-                  <input type="number" required value={newExpense.amount} onChange={(e) => setNewExpense({ ...newExpense, amount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-              </div>
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Expense Description *</label>
-                <input type="text" required value={newExpense.description} onChange={(e) => setNewExpense({ ...newExpense, description: e.target.value })} placeholder="e.g. OpenAI GPT-4o API Batch Ingest" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Vendor Name</label>
-                  <input type="text" value={newExpense.vendor} onChange={(e) => setNewExpense({ ...newExpense, vendor: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Project Allocation</label>
-                  <select value={newExpense.projectId} onChange={(e) => setNewExpense({ ...newExpense, projectId: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer">
-                    <option value="">Agency Overhead</option>
-                    {projects.map(p => (<option key={p.id} value={p.id}>{p.name}</option>))}
-                  </select>
-                </div>
-              </div>
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsExpenseModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-gray-900 text-white font-bold shadow-md cursor-pointer">Save Expense</button>
-              </div>
-            </form>
-          </motion.div>
+      <NativeModal
+        isOpen={isExpenseModalOpen}
+        onClose={() => setIsExpenseModalOpen(false)}
+        titleId="record-expense-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+          <h3 id="record-expense-modal-title" className="font-extrabold text-lg text-gray-900">Record Operational Expense</h3>
+          <button
+            type="button"
+            onClick={() => setIsExpenseModalOpen(false)}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+          >
+            <X size={18} />
+          </button>
         </div>
-      )}
+        <form onSubmit={handleCreateExpense} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Category</label>
+              <CustomSelect
+                value={newExpense.category}
+                onChange={(val) => setNewExpense({ ...newExpense, category: val as ExpenseCategory })}
+                ariaLabel="Expense Category"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={[
+                  { value: 'Developer Cost', label: 'Developer Cost' },
+                  { value: 'SaaS Tools', label: 'SaaS Tools / APIs' },
+                  { value: 'Infrastructure/Cloud', label: 'Cloud & Database' },
+                  { value: 'Marketing/Ads', label: 'Marketing / Ads' },
+                  { value: 'Office', label: 'Office / Misc' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Amount (₹) *</label>
+              <input type="number" required value={newExpense.amount} onChange={(e) => setNewExpense({ ...newExpense, amount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums" />
+            </div>
+          </div>
+          <div>
+            <label className="block font-bold text-gray-700 mb-1">Expense Description *</label>
+            <input type="text" required value={newExpense.description} onChange={(e) => setNewExpense({ ...newExpense, description: e.target.value })} placeholder="e.g. OpenAI GPT-4o API Batch Ingest" className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Vendor Name</label>
+              <input type="text" value={newExpense.vendor} onChange={(e) => setNewExpense({ ...newExpense, vendor: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Project Allocation</label>
+              <CustomSelect
+                value={newExpense.projectId}
+                onChange={(val) => setNewExpense({ ...newExpense, projectId: val })}
+                ariaLabel="Expense Project Allocation"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                options={[
+                  { value: '', label: 'Agency Overhead' },
+                  ...projects.map(p => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            </div>
+          </div>
+          <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
+            <button type="button" onClick={() => setIsExpenseModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+            <button type="submit" className="px-5 py-2.5 rounded-xl bg-gray-900 text-white font-bold shadow-md cursor-pointer">Save Expense</button>
+          </div>
+        </form>
+      </NativeModal>
 
       {/* Delete Invoice Confirmation */}
-      {invoiceToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center">
+      <NativeModal
+        isOpen={!!invoiceToDelete}
+        onClose={() => setInvoiceToDelete(null)}
+        ariaLabel="Delete Invoice Confirmation"
+        className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center"
+      >
+        {invoiceToDelete && (
+          <>
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
@@ -2130,17 +3010,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               Are you sure you want to permanently delete <strong>{invoiceToDelete.invoiceNumber}</strong>?
             </p>
             <div className="flex items-center gap-2">
-              <button onClick={() => setInvoiceToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-              <button onClick={() => { deleteInvoice(invoiceToDelete.id); setInvoiceToDelete(null); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Delete</button>
+              <button type="button" onClick={() => setInvoiceToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+              <button type="button" onClick={() => { deleteInvoice(invoiceToDelete.id); setInvoiceToDelete(null); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Delete</button>
             </div>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* Delete Payment Confirmation */}
-      {paymentToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center">
+      <NativeModal
+        isOpen={!!paymentToDelete}
+        onClose={() => setPaymentToDelete(null)}
+        ariaLabel="Delete Payment Confirmation"
+        className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center"
+      >
+        {paymentToDelete && (
+          <>
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
@@ -2149,17 +3034,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               Are you sure you want to delete payment of <strong>₹{paymentToDelete.amount.toLocaleString('en-IN')}</strong>?
             </p>
             <div className="flex items-center gap-2">
-              <button onClick={() => setPaymentToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-              <button onClick={() => { deletePayment(paymentToDelete.id); setPaymentToDelete(null); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Delete</button>
+              <button type="button" onClick={() => setPaymentToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+              <button type="button" onClick={() => { deletePayment(paymentToDelete.id); setPaymentToDelete(null); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Delete</button>
             </div>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* Delete Expense Confirmation */}
-      {expenseToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center">
+      <NativeModal
+        isOpen={!!expenseToDelete}
+        onClose={() => setExpenseToDelete(null)}
+        ariaLabel="Delete Expense Confirmation"
+        className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center"
+      >
+        {expenseToDelete && (
+          <>
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
@@ -2168,17 +3058,22 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               Are you sure you want to delete expense <strong>{expenseToDelete.description}</strong>?
             </p>
             <div className="flex items-center gap-2">
-              <button onClick={() => setExpenseToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-              <button onClick={() => { deleteExpense(expenseToDelete.id); setExpenseToDelete(null); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Delete</button>
+              <button type="button" onClick={() => setExpenseToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+              <button type="button" onClick={() => { deleteExpense(expenseToDelete.id); setExpenseToDelete(null); }} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Delete</button>
             </div>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* Delete Quotation Confirmation */}
-      {quotationToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center">
+      <NativeModal
+        isOpen={!!quotationToDelete}
+        onClose={() => setQuotationToDelete(null)}
+        ariaLabel="Delete Quotation Confirmation"
+        className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 text-center"
+      >
+        {quotationToDelete && (
+          <>
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
@@ -2187,8 +3082,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
               Are you sure you want to permanently delete quotation <strong>{quotationToDelete.quotationNumber}</strong>?
             </p>
             <div className="flex items-center gap-2">
-              <button onClick={() => setQuotationToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+              <button type="button" onClick={() => setQuotationToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
               <button
+                type="button"
                 onClick={() => {
                   deleteQuotation(quotationToDelete.id);
                   setQuotationToDelete(null);
@@ -2199,9 +3095,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
                 Delete
               </button>
             </div>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* In-App Printable Invoice Preview Modal */}
       <InvoicePreviewModal
@@ -2223,6 +3119,275 @@ export const FinanceView: React.FC<FinanceViewProps> = ({ store, onNavigate, ini
         onClose={() => { setIsQuotationModalOpen(false); setEditingQuotation(null); }}
         quotation={editingQuotation}
         store={store}
+      />
+
+      {activeTab === 'Invoices' && (
+        <BatchActionBar
+          selectedCount={selectedInvoiceIds.length}
+          entityLabel="invoice(s)"
+          busy={batchBusy}
+          statusOptions={canPerformAction('finance', 'edit') ? [
+            { label: 'Sent', value: 'Sent' },
+            { label: 'Overdue', value: 'Overdue' },
+            { label: 'Cancelled', value: 'Cancelled' }
+          ] : undefined}
+          onApplyStatus={async (st) => {
+            setBatchBusy(true);
+            await batchMutateRecords('invoices', selectedInvoiceIds, 'update', { status: st });
+            setSelectedInvoiceIds([]);
+            setBatchBusy(false);
+          }}
+          onDeleteSelected={canPerformAction('finance', 'delete') ? async () => {
+            setBatchBusy(true);
+            await batchMutateRecords('invoices', selectedInvoiceIds, 'delete');
+            setSelectedInvoiceIds([]);
+            setBatchBusy(false);
+          } : undefined}
+          onClearSelection={() => setSelectedInvoiceIds([])}
+        />
+      )}
+
+      {activeTab === 'Expenses' && (
+        <BatchActionBar
+          selectedCount={selectedExpenseIds.length}
+          entityLabel="expense(s)"
+          busy={batchBusy}
+          onDeleteSelected={canPerformAction('finance', 'delete') ? async () => {
+            setBatchBusy(true);
+            await batchMutateRecords('expenses', selectedExpenseIds, 'delete');
+            setSelectedExpenseIds([]);
+            setBatchBusy(false);
+          } : undefined}
+          onClearSelection={() => setSelectedExpenseIds([])}
+        />
+      )}
+
+      {/* Edit Payment Modal */}
+      <NativeModal
+        isOpen={Boolean(editingPayment)}
+        onClose={() => setEditingPayment(null)}
+        titleId="edit-payment-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        {editingPayment && (
+          <>
+            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+              <h3 id="edit-payment-modal-title" className="font-extrabold text-lg text-gray-900">Edit Payment Record</h3>
+              <button type="button" aria-label="Close modal" onClick={() => setEditingPayment(null)} className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditPayment} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Amount (₹) *</label>
+                  <input type="number" required value={editingPayment.amount} onChange={(e) => setEditingPayment({ ...editingPayment, amount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Payment Date</label>
+                  <CustomDatePicker
+                    ariaLabel="Payment Date"
+                    required
+                    value={editingPayment.paymentDate}
+                    onChange={(val) => setEditingPayment({ ...editingPayment, paymentDate: val })}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Method</label>
+                  <CustomSelect
+                    value={editingPayment.paymentMethod}
+                    onChange={(val) => setEditingPayment({ ...editingPayment, paymentMethod: val as Payment['paymentMethod'] })}
+                    ariaLabel="Edit Payment Method"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                    options={[
+                      { value: 'Bank Wire', label: 'Bank Wire' },
+                      { value: 'Stripe', label: 'Stripe' },
+                      { value: 'UPI', label: 'UPI' },
+                      { value: 'PayPal', label: 'PayPal' },
+                      { value: 'Cash', label: 'Cash' }
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Status</label>
+                  <CustomSelect
+                    value={editingPayment.status}
+                    onChange={(val) => setEditingPayment({ ...editingPayment, status: val as PaymentStatus })}
+                    ariaLabel="Edit Payment Status"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                    options={[
+                      { value: 'Paid', label: 'Paid' },
+                      { value: 'Partially Paid', label: 'Partially Paid' },
+                      { value: 'Pending', label: 'Pending' },
+                      { value: 'Refunded', label: 'Refunded' }
+                    ]}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Transaction Ref ID</label>
+                <input type="text" value={editingPayment.transactionId || ''} onChange={(e) => setEditingPayment({ ...editingPayment, transactionId: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black font-mono" />
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Notes</label>
+                <input type="text" value={editingPayment.notes || ''} onChange={(e) => setEditingPayment({ ...editingPayment, notes: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setEditingPayment(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 cursor-pointer">Cancel</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white font-bold shadow-md cursor-pointer">Save Payment</button>
+              </div>
+            </form>
+          </>
+        )}
+      </NativeModal>
+
+      {/* Edit Expense Modal */}
+      <NativeModal
+        isOpen={Boolean(editingExpense)}
+        onClose={() => setEditingExpense(null)}
+        titleId="edit-expense-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        {editingExpense && (
+          <>
+            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+              <h3 id="edit-expense-modal-title" className="font-extrabold text-lg text-gray-900">Edit Operational Expense</h3>
+              <button type="button" aria-label="Close modal" onClick={() => setEditingExpense(null)} className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditExpense} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Category</label>
+                  <CustomSelect
+                    value={editingExpense.category}
+                    onChange={(val) => setEditingExpense({ ...editingExpense, category: val as ExpenseCategory })}
+                    ariaLabel="Edit Expense Category"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                    options={EXPENSE_CATEGORIES.map(c => ({ value: c, label: c }))}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Amount (₹) *</label>
+                  <input type="number" required value={editingExpense.amount} onChange={(e) => setEditingExpense({ ...editingExpense, amount: Number(e.target.value) })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums" />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Description *</label>
+                <input type="text" required value={editingExpense.description} onChange={(e) => setEditingExpense({ ...editingExpense, description: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Vendor</label>
+                  <input type="text" value={editingExpense.vendor || ''} onChange={(e) => setEditingExpense({ ...editingExpense, vendor: e.target.value })} className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Expense Date</label>
+                  <CustomDatePicker
+                    ariaLabel="Expense Date"
+                    required
+                    value={editingExpense.expenseDate}
+                    onChange={(val) => setEditingExpense({ ...editingExpense, expenseDate: val })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Project</label>
+                  <CustomSelect
+                    value={editingExpense.projectId || ''}
+                    onChange={(val) => setEditingExpense({ ...editingExpense, projectId: val })}
+                    ariaLabel="Edit Expense Project"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 text-xs"
+                    options={[
+                      { value: '', label: 'Agency Overhead' },
+                      ...projects.map(p => ({ value: p.id, label: p.name }))
+                    ]}
+                  />
+                </div>
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setEditingExpense(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 cursor-pointer">Cancel</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white font-bold shadow-md cursor-pointer">Save Expense</button>
+              </div>
+            </form>
+          </>
+        )}
+      </NativeModal>
+
+      {/* Issue Credit Note Modal */}
+      <NativeModal
+        isOpen={Boolean(creditNoteSource)}
+        onClose={() => setCreditNoteSource(null)}
+        titleId="credit-note-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-gray-100"
+      >
+        {creditNoteSource && (
+          <>
+            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+              <div>
+                <h3 id="credit-note-modal-title" className="font-extrabold text-lg text-gray-900">Issue Credit Note</h3>
+                <p className="text-xs text-gray-400">Against {creditNoteSource.invoiceNumber} • {creditNoteSource.clientName}</p>
+              </div>
+              <button type="button" aria-label="Close modal" onClick={() => setCreditNoteSource(null)} className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleIssueCreditNote} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Credit Amount ({getCurrencySymbol(creditNoteSource.currency)}) *</label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={creditNoteAmount}
+                  onChange={(e) => setCreditNoteAmount(Number(e.target.value))}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black tabular-nums font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Reason / Adjustment Note *</label>
+                <input
+                  type="text"
+                  required
+                  value={creditNoteReason}
+                  onChange={(e) => setCreditNoteReason(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                />
+              </div>
+              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                <button type="button" onClick={() => setCreditNoteSource(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 cursor-pointer">Cancel</button>
+                <button type="submit" className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-md cursor-pointer">Issue Credit Note</button>
+              </div>
+            </form>
+          </>
+        )}
+      </NativeModal>
+
+      <CsvImportModal
+        isOpen={isExpenseCsvImportOpen}
+        onClose={() => setIsExpenseCsvImportOpen(false)}
+        entityType="expenses"
+        existingRecords={expenses.map(e => ({ description: e.description, amount: e.amount, expenseDate: e.expenseDate }))}
+        onImportRows={async (rows) => {
+          for (const r of rows) {
+            const cat = (EXPENSE_CATEGORIES.includes(r.category as ExpenseCategory) ? r.category : 'Other') as ExpenseCategory;
+            await addExpense({
+              category: cat,
+              amount: Number(r.amount) || 0,
+              expenseDate: r.expenseDate || getTodayLocalKey(),
+              vendor: r.vendor || 'Direct Vendor',
+              description: r.notes ? `${r.description || 'Imported Expense'} (${r.notes})` : (r.description || 'Imported Expense'),
+              paymentMethod: 'Bank Transfer',
+              projectId: '',
+              projectName: 'Agency Overhead',
+              approvedBy: currentUser?.fullName || 'Abhinav',
+              status: 'Approved'
+            });
+          }
+          toast.success('Expenses Imported', `${rows.length} expense(s) imported from CSV.`);
+        }}
       />
     </div>
   );

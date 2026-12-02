@@ -6,18 +6,26 @@ import {
   FileText, Shield, ArrowRight, RefreshCw, Layers, CheckCircle2, AlertCircle
 } from 'lucide-react';
 import { useCrmStore } from '../../lib/crmStore';
+import {
+  computeProjectProgress,
+  getTodayLocalKey,
+  parsePlainDateParts,
+  toLocalDateKey
+} from '../../lib/crmHelpers';
+import { CustomSelect } from '../ui/CustomSelect';
 
 interface DashboardViewProps {
   store: ReturnType<typeof useCrmStore>;
   onNavigate: (route: string, entityId?: string) => void;
-  onOpenQuickCreate: (type: 'lead' | 'client' | 'project' | 'task' | 'invoice' | 'event') => void;
+  onOpenQuickCreate: (type: 'lead' | 'client' | 'project' | 'task' | 'invoice' | 'quotation' | 'event', prefillValue?: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate, onOpenQuickCreate }) => {
   const {
     currentUser, leads, clients, projects, tasks, invoices, payments, expenses, events,
     totalRevenue, totalExpenses, netProfit, profitMargin, conversionRate, pipelineValue,
-    taskCompletionRate, outstandingInvoicesTotal, isMySQLConnected, isSyncing, refreshFromCloud
+    taskCompletionRate, outstandingInvoicesTotal, isMySQLConnected, isSyncing, refreshFromCloud,
+    hasPermission
   } = store;
 
   const [timeRange, setTimeRange] = useState<'Weekly' | 'Monthly' | 'Yearly'>('Weekly');
@@ -86,30 +94,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
     ? Math.round((completedTasksCount / totalTasksCount) * 100) 
     : 100;
 
-  // On-time delivery calculation based on completion / due dates
+  // On-time delivery calculation using timezone-safe calendar dates
   const onTimeDeliveryRate = useMemo(() => {
     if (completedTasksList.length === 0) return 100;
+    const todayKey = getTodayLocalKey();
     const onTimeCount = completedTasksList.filter(t => {
-      if (!t.dueDate) return true;
-      const due = new Date(t.dueDate).getTime();
-      const updated = new Date(t.updatedAt || t.createdAt).getTime();
-      return updated <= due || due >= Date.now();
+      const dueKey = toLocalDateKey(t.dueDate);
+      if (!dueKey) return true;
+      const updatedKey = toLocalDateKey(t.updatedAt || t.createdAt);
+      return (updatedKey && updatedKey <= dueKey) || dueKey >= todayKey;
     }).length;
     return Math.min(100, Math.round((onTimeCount / completedTasksList.length) * 100));
   }, [completedTasksList]);
 
-  // Dynamic Chart Data based on timeRange (Output Shipped / Deliverables)
+  // Dynamic Chart Data based on timeRange (strictly windowed to current Week / Month / Year)
   const chartData = useMemo(() => {
+    const now = new Date();
+    const todayParts = parsePlainDateParts(now) || { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
+
     if (timeRange === 'Weekly') {
       const daysOfWeek = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-      const todayDayIdx = new Date().getDay();
-      
-      // Calculate real task completions per day of week
+      const todayDayIdx = now.getDay();
+      const startOfWeek = new Date(todayParts.year, todayParts.month - 1, todayParts.day - todayDayIdx);
+      const endOfWeek = new Date(todayParts.year, todayParts.month - 1, todayParts.day + (6 - todayDayIdx));
+      const startKey = getTodayLocalKey(startOfWeek);
+      const endKey = getTodayLocalKey(endOfWeek);
+
       const realDailyCounts = [0, 0, 0, 0, 0, 0, 0];
       completedTasksList.forEach(t => {
-        const d = new Date(t.updatedAt || t.dueDate || t.createdAt);
-        if (!isNaN(d.getTime())) {
-          realDailyCounts[d.getDay()] += 1;
+        const key = toLocalDateKey(t.updatedAt || t.dueDate || t.createdAt);
+        const parts = parsePlainDateParts(key);
+        if (key && parts && key >= startKey && key <= endKey) {
+          const dayIdx = new Date(parts.year, parts.month - 1, parts.day).getDay();
+          realDailyCounts[dayIdx] += 1;
         }
       });
 
@@ -132,13 +149,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
 
     if (timeRange === 'Monthly') {
       const weeks = ['Week 1', 'Week 2', 'Week 3', 'Week 4'];
-      const currentWeekIdx = Math.min(3, Math.floor(new Date().getDate() / 7));
-      
+      const currentWeekIdx = Math.min(3, Math.floor((todayParts.day - 1) / 7));
+
       const realWeeklyCounts = [0, 0, 0, 0];
       completedTasksList.forEach(t => {
-        const d = new Date(t.updatedAt || t.dueDate || t.createdAt);
-        if (!isNaN(d.getTime())) {
-          const wIdx = Math.min(3, Math.floor(d.getDate() / 7));
+        const parts = parsePlainDateParts(t.updatedAt || t.dueDate || t.createdAt);
+        if (parts && parts.year === todayParts.year && parts.month === todayParts.month) {
+          const wIdx = Math.min(3, Math.floor((parts.day - 1) / 7));
           realWeeklyCounts[wIdx] += 1;
         }
       });
@@ -160,15 +177,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
       });
     }
 
-    // Yearly
+    // Yearly (strictly current year)
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const currentMonthIdx = new Date().getMonth();
+    const currentMonthIdx = todayParts.month - 1;
 
     const realMonthlyCounts = Array(12).fill(0);
     completedTasksList.forEach(t => {
-      const d = new Date(t.updatedAt || t.dueDate || t.createdAt);
-      if (!isNaN(d.getTime())) {
-        realMonthlyCounts[d.getMonth()] += 1;
+      const parts = parsePlainDateParts(t.updatedAt || t.dueDate || t.createdAt);
+      if (parts && parts.year === todayParts.year) {
+        realMonthlyCounts[parts.month - 1] += 1;
       }
     });
 
@@ -215,31 +232,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
       status?: string;
     }> = [];
 
-    // Add immediate tasks
-    tasks.slice(0, 3).forEach((t, idx) => {
+    const todayKey = getTodayLocalKey();
+    // Filter tasks due today or overdue active tasks
+    const dueTodayOrOverdue = tasks.filter(t => {
+      const dKey = toLocalDateKey(t.dueDate);
+      if (!dKey) return false;
+      if (dKey === todayKey) return true;
+      return t.status !== 'COMPLETED' && dKey < todayKey;
+    });
+
+    dueTodayOrOverdue.slice(0, 3).forEach((t, idx) => {
+      const isOverdue = toLocalDateKey(t.dueDate) < todayKey && t.status !== 'COMPLETED';
       combined.push({
         id: t.id,
         title: t.title,
-        tag: `Task · Due ${t.dueDate || 'Sprint End'} (${t.assignedTo})`,
-        bgColor: idx === 0 ? 'bg-indigo-100/80 text-indigo-700' : (idx === 1 ? 'bg-rose-100/80 text-rose-700' : 'bg-lime-100/90 text-lime-800'),
+        tag: `${isOverdue ? 'Overdue' : 'Due Today'} · ${t.dueDate} (${t.assignedTo})`,
+        bgColor: isOverdue ? 'bg-rose-100/80 text-rose-700' : (idx === 0 ? 'bg-indigo-100/80 text-indigo-700' : 'bg-lime-100/90 text-lime-800'),
         icon: CheckSquare,
         route: 'tasks',
         status: t.status
       });
     });
 
-    // Add upcoming events
-    events.slice(0, 2).forEach((ev) => {
-      combined.push({
-        id: ev.id,
-        title: ev.title,
-        tag: `${ev.eventType} · ${ev.startTime ? new Date(ev.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'All Day'}`,
-        bgColor: 'bg-amber-100/80 text-amber-800',
-        icon: CalendarIcon,
-        route: 'calendar',
-        status: ev.eventType
+    // Add today's events first
+    events
+      .filter(ev => toLocalDateKey(ev.startTime) === todayKey)
+      .slice(0, 2)
+      .forEach((ev) => {
+        combined.push({
+          id: ev.id,
+          title: ev.title,
+          tag: `${ev.eventType} · ${ev.startTime ? new Date(ev.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'All Day'}`,
+          bgColor: 'bg-amber-100/80 text-amber-800',
+          icon: CalendarIcon,
+          route: 'calendar',
+          status: ev.eventType
+        });
       });
-    });
 
     return combined.slice(0, 4);
   }, [tasks, events]);
@@ -258,23 +287,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
     setCalendarDate(new Date(currentYear, currentMonthIdx + 1, 1));
   };
 
-  // Identify which days in the currently viewed month have tasks/deadlines
+  // Identify which days in the currently viewed month have tasks/deadlines (timezone-safe)
   const daysWithDeadlines = useMemo(() => {
     const daySet = new Set<number>();
     tasks.forEach(t => {
-      if (t.dueDate) {
-        const d = new Date(t.dueDate);
-        if (d.getFullYear() === currentYear && d.getMonth() === currentMonthIdx) {
-          daySet.add(d.getDate());
-        }
+      const p = parsePlainDateParts(t.dueDate);
+      if (p && p.year === currentYear && p.month - 1 === currentMonthIdx) {
+        daySet.add(p.day);
       }
     });
     events.forEach(ev => {
-      if (ev.startTime) {
-        const d = new Date(ev.startTime);
-        if (d.getFullYear() === currentYear && d.getMonth() === currentMonthIdx) {
-          daySet.add(d.getDate());
-        }
+      const p = parsePlainDateParts(ev.startTime);
+      if (p && p.year === currentYear && p.month - 1 === currentMonthIdx) {
+        daySet.add(p.day);
       }
     });
     return daySet;
@@ -283,13 +308,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
   // Exact date matching for active tasks / events on the selected day
   const tasksForSelectedDay = useMemo(() => {
     return tasks.filter(t => {
-      if (!t.dueDate) return false;
-      const d = new Date(t.dueDate);
-      return (
-        d.getFullYear() === currentYear &&
-        d.getMonth() === currentMonthIdx &&
-        d.getDate() === selectedDay
-      );
+      const p = parsePlainDateParts(t.dueDate);
+      return p ? (p.year === currentYear && p.month - 1 === currentMonthIdx && p.day === selectedDay) : false;
     });
   }, [tasks, currentYear, currentMonthIdx, selectedDay]);
 
@@ -334,12 +354,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
 
       {/* Row 1: 3 Top Cards + 1 Dark OS Promo Card with Double-Bezel Architecture */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {topMetrics.map((card, idx) => (
-          <div
-            key={idx}
-            onClick={() => onNavigate(card.route)}
-            className="double-bezel-outer card-tactile cursor-pointer group"
-          >
+        {topMetrics.map((card, idx) => {
+          const canOpenCard = hasPermission(card.route as any);
+          return (
+            <div
+              key={idx}
+              role={canOpenCard ? 'button' : undefined}
+              tabIndex={canOpenCard ? 0 : undefined}
+              onClick={() => canOpenCard && onNavigate(card.route)}
+              onKeyDown={(e) => { if (canOpenCard && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onNavigate(card.route); } }}
+              className={`double-bezel-outer card-tactile group ${canOpenCard ? 'cursor-pointer' : 'cursor-default'}`}
+            >
             <div className="double-bezel-inner p-5 h-full flex flex-col justify-between">
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3">
@@ -374,8 +399,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                 </div>
               </div>
             </div>
-          </div>
-        ))}
+            </div>
+          );
+        })}
 
         {/* AGX Business OS Dark Card with Double-Bezel */}
         <div className="double-bezel-outer card-tactile">
@@ -389,7 +415,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                 </span>
                 <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#CCFF00]/20 text-[#CCFF00] border border-[#CCFF00]/30 flex items-center gap-1.5">
                   <span className={`w-1.5 h-1.5 rounded-full ${isMySQLConnected ? 'bg-[#CCFF00] animate-pulse shadow-[0_0_6px_#CCFF00]' : 'bg-amber-400'}`} />
-                  {isMySQLConnected ? 'Live MySQL' : 'Cache Mode'}
+                  {isMySQLConnected ? 'Live MySQL' : 'DB Offline'}
                 </span>
               </div>
               <h4 className="font-extrabold text-base text-white">Automate AGX</h4>
@@ -399,12 +425,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
             </div>
 
             <div className="mt-4 flex items-center gap-2">
-              <button
-                onClick={() => onNavigate('analytics')}
-                className="flex-1 py-2 px-3 rounded-xl bg-[#CCFF00] text-black font-extrabold text-xs hover:bg-[#b8e600] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md btn-press"
-              >
-                <Sparkles size={13} /> Full Analytics
-              </button>
+              {hasPermission('analytics') && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('analytics')}
+                  className="flex-1 py-2 px-3 rounded-xl bg-[#CCFF00] text-black font-extrabold text-xs hover:bg-[#b8e600] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md btn-press"
+                >
+                  <Sparkles size={13} /> Full Analytics
+                </button>
+              )}
               <button
                 onClick={() => refreshFromCloud(false)}
                 className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-gray-300 hover:text-white transition-colors cursor-pointer btn-press"
@@ -431,15 +460,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                 </div>
               </div>
 
-              <select
-                value={timeRange}
-                onChange={(e) => setTimeRange(e.target.value as any)}
-                className="text-xs font-bold text-gray-700 bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer hover:border-gray-300 transition-colors"
-              >
-                <option value="Weekly">Weekly</option>
-                <option value="Monthly">Monthly</option>
-                <option value="Yearly">Yearly</option>
-              </select>
+              <div className="w-28 shrink-0">
+                <CustomSelect
+                  ariaLabel="Output chart timeframe"
+                  value={timeRange}
+                  onChange={(val) => setTimeRange(val as 'Weekly' | 'Monthly' | 'Yearly')}
+                  options={['Weekly', 'Monthly', 'Yearly']}
+                  buttonClassName="py-1.5 px-3 text-xs"
+                />
+              </div>
             </div>
 
             {/* Dynamic Bar Chart with interactive hover state */}
@@ -498,12 +527,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                 <h3 className="font-bold text-gray-900 text-base">Daily Schedule</h3>
                 <p className="text-[11px] text-gray-400">Live operational deliverables & meetings</p>
               </div>
-              <button
-                onClick={() => onNavigate('calendar')}
-                className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                View all <ChevronRight size={13} />
-              </button>
+              {hasPermission('calendar') && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('calendar')}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  View all <ChevronRight size={13} />
+                </button>
+              )}
             </div>
 
             <div className="space-y-2.5">
@@ -515,11 +547,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
               ) : (
                 scheduleItems.map((item) => {
                   const Icon = item.icon;
+                  const canOpenItem = hasPermission(item.route as any);
                   return (
                     <div
                       key={item.id}
-                      onClick={() => onNavigate(item.route, item.id)}
-                      className="flex items-center justify-between p-3 rounded-2xl bg-gray-50/70 hover:bg-gray-100/90 border border-gray-100 transition-all cursor-pointer group"
+                      role={canOpenItem ? 'button' : undefined}
+                      tabIndex={canOpenItem ? 0 : undefined}
+                      onClick={() => canOpenItem && onNavigate(item.route, item.id)}
+                      onKeyDown={(e) => { if (canOpenItem && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onNavigate(item.route, item.id); } }}
+                      className={`flex items-center justify-between p-3 rounded-2xl bg-gray-50/70 border border-gray-100 transition-all group ${canOpenItem ? 'hover:bg-gray-100/90 cursor-pointer' : 'cursor-default'}`}
                     >
                       <div className="flex items-center gap-3 min-w-0 pr-2">
                         <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold flex-shrink-0 ${item.bgColor}`}>
@@ -592,10 +628,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                 return (
                   <button
                     key={d}
+                    type="button"
+                    aria-pressed={isSelected}
+                    aria-label={`${monthName} ${d}${hasDeadlines ? ', has deadlines' : ''}`}
                     onClick={() => setSelectedDay(d)}
-                    className={`py-1 rounded-full transition-all text-[11px] cursor-pointer relative flex flex-col items-center justify-center ${
+                    className={`min-h-[28px] py-1 rounded-full transition-all text-[11px] cursor-pointer relative flex flex-col items-center justify-center ${
                       isSelected
-                        ? 'bg-[#CCFF00] text-black font-black shadow-xs'
+                        ? 'bg-[#CCFF00] text-black font-black shadow-sm'
                         : 'text-gray-700 hover:bg-gray-100'
                     }`}
                   >
@@ -615,8 +654,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                   Deadlines ({monthName.substring(0, 3)} {selectedDay})
                 </h4>
                 <button
-                  onClick={() => onOpenQuickCreate('task')}
-                  className="text-gray-400 hover:text-black cursor-pointer p-0.5 rounded hover:bg-gray-100"
+                  type="button"
+                  aria-label="Add task for selected date"
+                  onClick={() => {
+                    const isoDate = `${currentYear}-${String(currentMonthIdx + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`;
+                    onOpenQuickCreate('task', isoDate);
+                  }}
+                  className="text-gray-400 hover:text-black cursor-pointer p-1 rounded-lg hover:bg-gray-100"
                   title="Add Task for this date"
                 >
                   <Plus size={14} />
@@ -624,30 +668,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
               </div>
 
               <div className="space-y-2 max-h-36 overflow-y-auto">
-                {fallbackTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    onClick={() => onNavigate('tasks', task.id)}
-                    className="flex items-center justify-between p-2 rounded-xl bg-gray-50 hover:bg-gray-100/90 border border-gray-100 text-xs transition-colors cursor-pointer group"
-                  >
-                    <div className="min-w-0 pr-2">
-                      <div className="font-bold text-gray-900 text-[11px] truncate group-hover:text-indigo-600 transition-colors">
-                        {task.title}
+                {fallbackTasks.map((task) => {
+                  const canOpenTask = hasPermission('tasks');
+                  return (
+                    <div
+                      key={task.id}
+                      role={canOpenTask ? 'button' : undefined}
+                      tabIndex={canOpenTask ? 0 : undefined}
+                      onClick={() => canOpenTask && onNavigate('tasks', task.id)}
+                      onKeyDown={(e) => { if (canOpenTask && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onNavigate('tasks', task.id); } }}
+                      className={`flex items-center justify-between p-2 rounded-xl bg-gray-50 border border-gray-100 text-xs transition-colors group ${canOpenTask ? 'hover:bg-gray-100/90 cursor-pointer' : 'cursor-default'}`}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="font-bold text-gray-900 text-[11px] truncate group-hover:text-indigo-600 transition-colors">
+                          {task.title}
+                        </div>
+                        <div className="text-[10px] text-gray-500 font-medium">
+                          {task.dueDate || 'Sprint backlog'} • {task.assignedTo}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-gray-500 font-medium">
-                        {task.dueDate || 'Sprint backlog'} • {task.assignedTo}
-                      </div>
+                      <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                        task.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-700' :
+                        task.status === 'IN PROGRESS' ? 'bg-indigo-100 text-indigo-700' :
+                        task.status === 'IN REVIEW' ? 'bg-purple-100 text-purple-700' :
+                        'bg-amber-100 text-amber-700'
+                      }`}>
+                        {task.status}
+                      </span>
                     </div>
-                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                      task.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-700' :
-                      task.status === 'IN PROGRESS' ? 'bg-indigo-100 text-indigo-700' :
-                      task.status === 'IN REVIEW' ? 'bg-purple-100 text-purple-700' :
-                      'bg-amber-100 text-amber-700'
-                    }`}>
-                      {task.status}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {tasksForSelectedDay.length === 0 && (
                   <p className="text-[10px] text-gray-400 text-center py-2">
@@ -683,17 +733,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
         </div>
 
         <div className="space-y-3.5">
-          {projects.map((proj) => {
+          {activeProjects.slice(0, 6).map((proj) => {
+            const unifiedProgress = computeProjectProgress(proj);
             // SVG circular progress math
             const radius = 18;
             const circumference = 2 * Math.PI * radius;
-            const strokeDashoffset = circumference - (proj.progress / 100) * circumference;
+            const strokeDashoffset = circumference - (unifiedProgress / 100) * circumference;
 
             return (
               <div
                 key={proj.id}
-                onClick={() => onNavigate('projects', proj.id)}
-                className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 rounded-2xl bg-gray-50/60 hover:bg-gray-100/90 border border-gray-100 transition-all cursor-pointer group gap-4"
+                role={hasPermission('projects') ? 'button' : undefined}
+                tabIndex={hasPermission('projects') ? 0 : undefined}
+                onClick={() => hasPermission('projects') && onNavigate('projects', proj.id)}
+                onKeyDown={(e) => { if (hasPermission('projects') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onNavigate('projects', proj.id); } }}
+                className={`flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 rounded-2xl bg-gray-50/60 border border-gray-100 transition-all group gap-4 ${hasPermission('projects') ? 'hover:bg-gray-100/90 cursor-pointer' : 'cursor-default'}`}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 font-bold text-sm flex-shrink-0">
@@ -749,7 +803,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ store, onNavigate,
                           className="transition-all duration-500"
                         />
                       </svg>
-                      <span className="absolute text-[11px] font-extrabold text-gray-900">{proj.progress}%</span>
+                      <span className="absolute text-[11px] font-extrabold text-gray-900">{computeProjectProgress(proj)}%</span>
                     </div>
                   </div>
                 </div>

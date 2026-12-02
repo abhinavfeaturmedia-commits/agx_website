@@ -8,11 +8,17 @@ import {
   MessageSquare, UserCheck, CreditCard, ShieldCheck, Lock, Tag
 } from 'lucide-react';
 import { Client, Quotation, QuotationStatus } from '../../types/crm';
-import { useCrmStore } from '../../lib/crmStore';
+import { useCrmStore, isSettledPaymentStatus } from '../../lib/crmStore';
+import { convertToBaseInr, isCollectibleInvoice } from '../../lib/crmHelpers';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
 import { QuotationModal } from './QuotationModal';
 import { QuotationPreviewModal } from './QuotationPreviewModal';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+import { BatchActionBar } from './BatchActionBar';
+import { CsvImportModal } from './CsvImportModal';
 
 interface ClientsViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -37,7 +43,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
   const {
     clients, addClient, updateClient, deleteClient, projects, invoices, payments, agreements,
     documents, tasks, credentials, teamMembers, leads, currentUser, events, addCalendarEvent,
-    quotations, convertQuotationToInvoice, updateQuotation, partners
+    quotations, convertQuotationToInvoice, updateQuotation, partners,
+    hasPermission, canPerformAction, batchMutateRecords
   } = store;
 
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('table');
@@ -46,6 +53,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [selectedManager, setSelectedManager] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'value' | 'outstanding' | 'recent' | 'company'>('value');
+  const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // Modals & Drawer State
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
@@ -58,6 +67,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
   const [isAddClientModalOpen, setIsAddClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [clientToDelete, setClientToDelete] = useState<Client | null>(null);
+  const [isCsvImportOpen, setIsCsvImportOpen] = useState(false);
 
   // Quotation Modals State in Clients
   const [clientQuotationModalClient, setClientQuotationModalClient] = useState<Client | null>(null);
@@ -70,10 +80,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
       onNavigate('clients', undefined);
     } else if (initialSelectedId) {
       const match = clients.find(c => c.id === initialSelectedId);
-      if (match) setSelectedClient(match);
-      onNavigate('clients', undefined);
+      if (match) {
+        setSelectedClient(match);
+        onNavigate('clients', undefined);
+      }
     }
-  }, [initialSelectedId]);
+  }, [initialSelectedId, clients, onNavigate]);
 
   // Form State for new client
   const [newClientData, setNewClientData] = useState({
@@ -137,30 +149,58 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
     return [...staffPartners, ...externalPartners];
   }, [teamMembers, partners]);
 
-  // Dynamic Financial Reconciled Helper
+  // Memoized Dynamic Financial Reconciled Lookup Map (only settled payments + collectible invoices + FX normalized)
+  const fxRates = store.companySettings?.fxRates;
+  const clientFinancialsMap = useMemo(() => {
+    const map = new Map<string, {
+      totalValue: number;
+      totalPaid: number;
+      outstandingAmount: number;
+      linkedProjects: typeof projects;
+      linkedInvoices: typeof invoices;
+      linkedPayments: typeof payments;
+    }>();
+
+    clients.forEach(client => {
+      const linkedProjects = projects.filter(p => p.clientId === client.id || p.clientName === client.company);
+      const linkedInvoices = invoices.filter(i => (i.clientId === client.id || i.clientName === client.company) && isCollectibleInvoice(i));
+      const linkedPayments = payments.filter(p => p.clientId === client.id || p.clientName === client.company);
+
+      const paidSum = linkedPayments
+        .filter(p => isSettledPaymentStatus(p.status))
+        .reduce((sum, p) => {
+          const cur = p.currency || invoices.find(inv => inv.id === p.invoiceId)?.currency || 'INR';
+          return sum + convertToBaseInr(p.amount || 0, cur, fxRates);
+        }, 0);
+      const totalPaid = paidSum > 0 ? paidSum : (client.totalPaid || 0);
+
+      const projectSum = linkedProjects.reduce((sum, p) => sum + (p.projectValue || 0), 0);
+      const independentInvoicesSum = linkedInvoices
+        .filter(i => !i.projectId || !linkedProjects.some(p => p.id === i.projectId))
+        .reduce((sum, i) => sum + convertToBaseInr(i.total || 0, i.currency, fxRates), 0);
+
+      const totalValue = (projectSum > 0 || independentInvoicesSum > 0)
+        ? (projectSum + independentInvoicesSum)
+        : (linkedInvoices.length > 0
+            ? linkedInvoices.reduce((sum, i) => sum + convertToBaseInr(i.total || 0, i.currency, fxRates), 0)
+            : (client.totalValue || 0));
+
+      const outstandingAmount = Math.max(0, totalValue - totalPaid);
+      map.set(client.id, { totalValue, totalPaid, outstandingAmount, linkedProjects, linkedInvoices, linkedPayments });
+    });
+
+    return map;
+  }, [clients, projects, invoices, payments, fxRates]);
+
   const getClientFinancials = (client: Client) => {
-    const linkedProjects = projects.filter(p => p.clientId === client.id || p.clientName === client.company);
-    const linkedInvoices = invoices.filter(i => i.clientId === client.id || i.clientName === client.company);
-    const linkedPayments = payments.filter(p => p.clientId === client.id || p.clientName === client.company);
-
-    const paidSum = linkedPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-    const totalPaid = paidSum > 0 ? paidSum : (client.totalPaid || 0);
-
-    const projectSum = linkedProjects.reduce((sum, p) => sum + (p.projectValue || 0), 0);
-    // Invoices not linked to any of the client's projects are independent billings (consulting, retainers, ad-hoc)
-    const independentInvoicesSum = linkedInvoices
-      .filter(i => !i.projectId || !linkedProjects.some(p => p.id === i.projectId))
-      .reduce((sum, i) => sum + (i.total || 0), 0);
-
-    const totalValue = (projectSum > 0 || independentInvoicesSum > 0)
-      ? (projectSum + independentInvoicesSum)
-      : (linkedInvoices.length > 0
-          ? linkedInvoices.reduce((sum, i) => sum + (i.total || 0), 0)
-          : (client.totalValue || 0));
-
-    const outstandingAmount = Math.max(0, totalValue - totalPaid);
-
-    return { totalValue, totalPaid, outstandingAmount, linkedProjects, linkedInvoices, linkedPayments };
+    return clientFinancialsMap.get(client.id) || {
+      totalValue: client.totalValue || 0,
+      totalPaid: client.totalPaid || 0,
+      outstandingAmount: Math.max(0, (client.totalValue || 0) - (client.totalPaid || 0)),
+      linkedProjects: [],
+      linkedInvoices: [],
+      linkedPayments: []
+    };
   };
 
   // Top Portfolio Summary Metrics
@@ -186,7 +226,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
       activeAccounts,
       activeSprints
     };
-  }, [clients, projects, invoices, payments]);
+  }, [clients, projects, clientFinancialsMap]);
 
   // Unified Chronological Activity Timeline for Selected Client
   const clientActivityTimeline = useMemo(() => {
@@ -398,21 +438,29 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
   const handleOpenWhatsApp = (client: Client) => {
     const rawNumber = client.phone || '';
     const cleanNumber = rawNumber.replace(/[^0-9]/g, '');
+    if (!cleanNumber) {
+      toast.warning('Phone Number Missing', `No phone or WhatsApp number saved for ${client.company || client.name}.`);
+      return;
+    }
     const phoneWithCountry = cleanNumber.length === 10 ? `91${cleanNumber}` : cleanNumber;
     const message = encodeURIComponent(`Hi ${client.name}, this is ${currentUser?.fullName || 'Abhinav'} from AGXperience. Checking in on deliverables and project updates for ${client.company}.`);
     window.open(`https://wa.me/${phoneWithCountry}?text=${message}`, '_blank');
   };
 
   const handleOpenCall = (client: Client) => {
-    if (client.phone) {
+    if (client.phone && client.phone.trim()) {
       window.location.href = `tel:${client.phone}`;
+    } else {
+      toast.warning('Phone Number Missing', `No phone number saved for ${client.company || client.name}.`);
     }
   };
 
   const handleOpenEmail = (client: Client) => {
-    if (client.email) {
+    if (client.email && client.email.trim()) {
       const subject = encodeURIComponent(`AGXperience Account Executive Update • ${client.company}`);
       window.location.href = `mailto:${client.email}?subject=${subject}`;
+    } else {
+      toast.warning('Email Missing', `No email address saved for ${client.company || client.name}.`);
     }
   };
 
@@ -555,6 +603,16 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          {canPerformAction('clients', 'create') && (
+            <button
+              type="button"
+              onClick={() => setIsCsvImportOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold text-xs shadow-2xs transition-colors cursor-pointer"
+            >
+              <FileText size={14} /> Import CSV
+            </button>
+          )}
+
           <button
             onClick={handleExportCsv}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold text-xs shadow-2xs transition-colors cursor-pointer"
@@ -581,12 +639,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
             </button>
           </div>
 
-          <button
-            onClick={() => setIsAddClientModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer"
-          >
-            <Plus size={15} /> Add Client
-          </button>
+          {canPerformAction('clients', 'create') && (
+            <button
+              onClick={() => setIsAddClientModalOpen(true)}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer"
+            >
+              <Plus size={15} /> Add Client
+            </button>
+          )}
         </div>
       </div>
 
@@ -682,52 +742,60 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
 
           <div className="flex items-center gap-2 flex-wrap">
             {/* Dynamic Industry Filter */}
-            <select
-              value={selectedIndustry}
-              onChange={(e) => setSelectedIndustry(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300 max-w-[180px] truncate"
-            >
-              <option value="All">All Industries ({dynamicIndustries.length})</option>
-              {dynamicIndustries.map(ind => (
-                <option key={ind} value={ind}>{ind}</option>
-              ))}
-            </select>
+            <div className="w-40 sm:w-44">
+              <CustomSelect
+                ariaLabel="Filter by industry"
+                value={selectedIndustry}
+                onChange={(val) => setSelectedIndustry(val)}
+                options={[
+                  { value: 'All', label: `All Industries (${dynamicIndustries.length})` },
+                  ...dynamicIndustries.map(ind => ({ value: ind, label: ind }))
+                ]}
+              />
+            </div>
 
             {/* Status Filter */}
-            <select
-              value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Statuses</option>
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-              <option value="On Hold">On Hold</option>
-            </select>
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by client status"
+                value={selectedStatus}
+                onChange={(val) => setSelectedStatus(val)}
+                options={[
+                  { value: 'All', label: 'All Statuses' },
+                  { value: 'Active', label: 'Active' },
+                  { value: 'Inactive', label: 'Inactive' },
+                  { value: 'On Hold', label: 'On Hold' }
+                ]}
+              />
+            </div>
 
             {/* Account Manager Filter */}
-            <select
-              value={selectedManager}
-              onChange={(e) => setSelectedManager(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Managers</option>
-              {dynamicManagers.map(mgr => (
-                <option key={mgr} value={mgr}>{mgr}</option>
-              ))}
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Filter by account manager"
+                value={selectedManager}
+                onChange={(val) => setSelectedManager(val)}
+                options={[
+                  { value: 'All', label: 'All Managers' },
+                  ...dynamicManagers.map(mgr => ({ value: mgr, label: mgr }))
+                ]}
+              />
+            </div>
 
             {/* Sorting */}
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="value">Sort: Contract Value</option>
-              <option value="outstanding">Sort: Outstanding</option>
-              <option value="recent">Sort: Recently Added</option>
-              <option value="company">Sort: Company Name</option>
-            </select>
+            <div className="w-44">
+              <CustomSelect
+                ariaLabel="Sort clients"
+                value={sortBy}
+                onChange={(val) => setSortBy(val as any)}
+                options={[
+                  { value: 'value', label: 'Sort: Contract Value' },
+                  { value: 'outstanding', label: 'Sort: Outstanding' },
+                  { value: 'recent', label: 'Sort: Recently Added' },
+                  { value: 'company', label: 'Sort: Company Name' }
+                ]}
+              />
+            </div>
           </div>
         </div>
 
@@ -813,20 +881,24 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setEditingClient(client); }}
-                          className="p-1 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-gray-100 cursor-pointer"
-                          title="Edit Client"
-                        >
-                          <Edit3 size={14} />
-                        </button>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setClientToDelete(client); }}
-                          className="p-1 text-gray-400 hover:text-rose-600 rounded-lg hover:bg-gray-100 cursor-pointer"
-                          title="Delete Client"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {canPerformAction('clients', 'edit') && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setEditingClient(client); }}
+                            className="p-1 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-gray-100 cursor-pointer"
+                            title="Edit Client"
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                        )}
+                        {canPerformAction('clients', 'delete') && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setClientToDelete(client); }}
+                            className="p-1 text-gray-400 hover:text-rose-600 rounded-lg hover:bg-gray-100 cursor-pointer"
+                            title="Delete Client"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -880,10 +952,19 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
       {/* Row 4: Directory Table View */}
       {viewMode === 'table' && (
         <div className="bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
-          <div className="overflow-x-auto">
+          <div className="responsive-table overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider">
                 <tr>
+                  <th className="py-3.5 pl-4 w-8">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all clients"
+                      checked={filteredClients.length > 0 && selectedClientIds.length === filteredClients.length}
+                      onChange={(e) => setSelectedClientIds(e.target.checked ? filteredClients.map(c => c.id) : [])}
+                      className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                    />
+                  </th>
                   <th className="py-3.5 px-4">Company & Client</th>
                   <th className="py-3.5 px-3">Industry & GSTIN</th>
                   <th className="py-3.5 px-3">Contract Value</th>
@@ -897,7 +978,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
               <tbody className="divide-y divide-gray-100 text-gray-700">
                 {filteredClients.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
+                    <td colSpan={9} className="py-12 text-center text-gray-400 text-xs">
                       No client accounts found matching the search criteria.
                     </td>
                   </tr>
@@ -911,6 +992,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                         onClick={() => setSelectedClient(client)}
                         className="hover:bg-gray-50/80 transition-colors cursor-pointer group"
                       >
+                        <td className="py-3.5 pl-4" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${client.company}`}
+                            checked={selectedClientIds.includes(client.id)}
+                            onChange={(e) => setSelectedClientIds(prev => e.target.checked ? [...prev, client.id] : prev.filter(id => id !== client.id))}
+                            className="w-3.5 h-3.5 rounded accent-black cursor-pointer"
+                          />
+                        </td>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
                             <div className={`w-8 h-8 rounded-xl bg-gradient-to-tr ${getMonogramGradient(client.company)} text-white font-extrabold text-xs flex items-center justify-center shadow-2xs shrink-0`}>
@@ -990,20 +1080,24 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
 
                         <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              onClick={() => setEditingClient(client)}
-                              className="p-1 text-gray-400 hover:text-black rounded cursor-pointer"
-                              title="Edit Client"
-                            >
-                              <Edit3 size={13} />
-                            </button>
-                            <button
-                              onClick={() => setClientToDelete(client)}
-                              className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
-                              title="Delete Client"
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            {canPerformAction('clients', 'edit') && (
+                              <button
+                                onClick={() => setEditingClient(client)}
+                                className="p-1 text-gray-400 hover:text-black rounded cursor-pointer"
+                                title="Edit Client"
+                              >
+                                <Edit3 size={13} />
+                              </button>
+                            )}
+                            {canPerformAction('clients', 'delete') && (
+                              <button
+                                onClick={() => setClientToDelete(client)}
+                                className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
+                                title="Delete Client"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1017,36 +1111,35 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
       )}
 
       {/* Row 5: 360° Client Dossier Pop-up Modal */}
-      <AnimatePresence>
-        {currentClient && currentClientFin && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md"
-            onClick={() => setSelectedClient(null)}
+      {currentClient && currentClientFin && (
+        <NativeModal
+          isOpen={Boolean(currentClient && currentClientFin)}
+          onClose={() => setSelectedClient(null)}
+          titleId="client-dossier-modal-title"
+          backdropClassName="backdrop:bg-black/75 backdrop:backdrop-blur-md"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="bg-white w-full max-w-4xl max-h-[90dvh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
           >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 14 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 14 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white w-full max-w-4xl max-h-[90vh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
-            >
-              {/* Modal Sticky Header & Navigation */}
-              <div className="p-5 sm:p-6 pb-2 border-b border-gray-100 bg-white/95 backdrop-blur-md shrink-0">
-                <div className="flex items-start justify-between pb-4 border-b border-gray-100">
-                  <div className="flex items-center gap-4">
-                    <div className={`w-14 h-14 rounded-2xl bg-gradient-to-tr ${getMonogramGradient(currentClient.company)} text-white font-extrabold flex items-center justify-center text-lg shadow-md`}>
-                      {currentClient.company.substring(0, 2).toUpperCase()}
+            {/* Modal Sticky Header & Navigation */}
+            <div className="p-5 sm:p-6 pb-2 border-b border-gray-100 bg-white/95 backdrop-blur-md shrink-0">
+              <div className="flex items-start justify-between pb-4 border-b border-gray-100">
+                <div className="flex items-center gap-4">
+                  <div className={`w-14 h-14 rounded-2xl bg-gradient-to-tr ${getMonogramGradient(currentClient.company)} text-white font-extrabold flex items-center justify-center text-lg shadow-md`}>
+                    {currentClient.company.substring(0, 2).toUpperCase()}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 id="client-dossier-modal-title" className="text-xl font-extrabold text-gray-900">{currentClient.company}</h2>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        currentClient.status === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600'
+                      }`}>
+                        {currentClient.status}
+                      </span>
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-xl font-extrabold text-gray-900">{currentClient.company}</h2>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          currentClient.status === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600'
-                        }`}>
-                          {currentClient.status}
-                        </span>
-                      </div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs text-gray-500">{currentClient.industry || 'Technology'} • Account Lead: {currentClient.accountManager}</span>
                         {currentClient.partnerName && (
@@ -1131,7 +1224,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                     <Mail size={13} /> Email
                   </button>
                   <button
-                    onClick={() => onNavigate('calendar', 'new')}
+                    onClick={() => { setSelectedClient(null); onNavigate('calendar', 'new'); }}
                     className="py-2 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors btn-press"
                   >
                     <Calendar size={13} /> Meet
@@ -1275,7 +1368,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                         <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
                           <Building size={14} className="text-gray-500" /> Contact & Organization Dossier
                         </h4>
-                        <div className="grid grid-cols-2 gap-3 text-gray-600">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-gray-600">
                           <div><strong className="text-gray-800">Primary Contact:</strong> {currentClient.name}</div>
                           <div><strong className="text-gray-800">Email:</strong> {currentClient.email}</div>
                           <div><strong className="text-gray-800">Phone:</strong> {currentClient.phone || 'N/A'}</div>
@@ -1421,12 +1514,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                             <CreditCard size={15} className="text-gray-600" />
                             <span className="font-bold text-gray-900 text-sm">Issued Invoices ({clientInvoices.length})</span>
                           </div>
-                          <button
-                            onClick={() => { setSelectedClient(null); onNavigate('finance', 'new'); }}
-                            className="px-3 py-1.5 bg-black hover:bg-gray-800 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                          >
-                            <Plus size={13} className="text-[#CCFF00]" /> Create Invoice
-                          </button>
+                          {canPerformAction('finance', 'create') && (
+                            <button
+                              onClick={() => { setSelectedClient(null); onNavigate('finance', 'new'); }}
+                              className="px-3 py-1.5 bg-black hover:bg-gray-800 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                            >
+                              <Plus size={13} className="text-[#CCFF00]" /> Create Invoice
+                            </button>
+                          )}
                         </div>
 
                         {clientInvoices.length === 0 ? (
@@ -1448,7 +1543,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         const q = (quotations || []).find(quote => quote.id === i.quotationId || quote.quotationNumber === i.quotationNumber);
-                                        if (q) setPreviewQuotation(q);
+                                        if (q) {
+                                          setPreviewQuotation(q);
+                                        } else {
+                                          toast.info('Quotation Unavailable', `Quote ${i.quotationNumber} was not found in active records.`);
+                                        }
                                       }}
                                       className="text-[9px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded hover:bg-indigo-100"
                                     >
@@ -1481,12 +1580,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                             <IndianRupee size={15} className="text-emerald-600" />
                             <span className="font-bold text-gray-900 text-sm">Payment Transactions ({clientPayments.length})</span>
                           </div>
-                          <button
-                            onClick={() => { setSelectedClient(null); onNavigate('finance', 'new'); }}
-                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                          >
-                            <Plus size={13} /> Record Payment
-                          </button>
+                          {canPerformAction('finance', 'create') && (
+                            <button
+                              type="button"
+                              onClick={() => { setSelectedClient(null); onNavigate('finance', 'new-payment'); }}
+                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                            >
+                              <Plus size={13} /> Record Payment
+                            </button>
+                          )}
                         </div>
 
                         {clientPayments.length === 0 ? (
@@ -1513,12 +1615,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                             <ShieldCheck size={15} className="text-indigo-600" />
                             <span className="font-bold text-gray-900 text-sm">Agreements & Contracts ({clientAgreements.length})</span>
                           </div>
-                          <button
-                            onClick={() => { setSelectedClient(null); onNavigate('documents', 'new'); }}
-                            className="px-3 py-1.5 bg-black hover:bg-gray-800 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                          >
-                            <Plus size={13} className="text-[#CCFF00]" /> New Agreement
-                          </button>
+                          {canPerformAction('documents', 'create') && (
+                            <button
+                              onClick={() => { const cId = currentClient.id; setSelectedClient(null); onNavigate('documents', `onboard-client:${cId}`); }}
+                              className="px-3 py-1.5 bg-black hover:bg-gray-800 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                            >
+                              <Plus size={13} className="text-[#CCFF00]" /> Send Agreement for Signing
+                            </button>
+                          )}
                         </div>
 
                         {clientAgreements.length === 0 ? (
@@ -1554,12 +1658,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                             <Briefcase size={15} className="text-gray-700" />
                             <span className="font-bold text-gray-900 text-sm">Active Projects ({clientProjects.length})</span>
                           </div>
-                          <button
-                            onClick={() => { setSelectedClient(null); onNavigate('projects', 'new'); }}
-                            className="px-3 py-1.5 bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                          >
-                            <Plus size={13} /> New Project
-                          </button>
+                          {canPerformAction('projects', 'create') && (
+                            <button
+                              onClick={() => { const cid = currentClient.id; setSelectedClient(null); onNavigate('projects', `new:${cid}`); }}
+                              className="px-3 py-1.5 bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                            >
+                              <Plus size={13} /> New Project
+                            </button>
+                          )}
                         </div>
 
                         {clientProjects.length === 0 ? (
@@ -1600,12 +1706,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                             <CheckSquare size={15} className="text-gray-700" />
                             <span className="font-bold text-gray-900 text-sm">Sprint Tasks ({clientTasks.length})</span>
                           </div>
-                          <button
-                            onClick={() => { setSelectedClient(null); onNavigate('tasks', 'new'); }}
-                            className="px-3 py-1.5 bg-black hover:bg-gray-800 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                          >
-                            <Plus size={13} className="text-[#CCFF00]" /> New Task
-                          </button>
+                          {canPerformAction('tasks', 'create') && (
+                            <button
+                              onClick={() => { setSelectedClient(null); onNavigate('tasks', 'new'); }}
+                              className="px-3 py-1.5 bg-black hover:bg-gray-800 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                            >
+                              <Plus size={13} className="text-[#CCFF00]" /> New Task
+                            </button>
+                          )}
                         </div>
 
                         {clientTasks.length === 0 ? (
@@ -1650,12 +1758,15 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                           <FileText size={15} className="text-gray-700" />
                           <span className="font-bold text-gray-900 text-sm">Uploaded Specs & Docs ({clientDocs.length})</span>
                         </div>
-                        <button
-                          onClick={() => { setSelectedClient(null); onNavigate('documents', 'new'); }}
-                          className="px-3 py-1.5 bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                        >
-                          <Plus size={13} /> Upload Doc
-                        </button>
+                        {canPerformAction('documents', 'create') && (
+                          <button
+                            type="button"
+                            onClick={() => { setSelectedClient(null); onNavigate('documents', 'new-doc'); }}
+                            className="px-3 py-1.5 bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                          >
+                            <Plus size={13} /> Upload Doc
+                          </button>
+                        )}
                       </div>
 
                       {clientDocs.length === 0 ? (
@@ -1700,12 +1811,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                           <Key size={15} className="text-gray-700" />
                           <span className="font-bold text-gray-900 text-sm">Platform Secrets & Keys ({clientCreds.length})</span>
                         </div>
-                        <button
-                          onClick={() => { setSelectedClient(null); onNavigate('vault', 'new'); }}
-                          className="px-3 py-1.5 bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
-                        >
-                          <Plus size={13} /> Add Key
-                        </button>
+                        {canPerformAction('vault', 'create') && (
+                          <button
+                            onClick={() => { setSelectedClient(null); onNavigate('vault', 'new'); }}
+                            className="px-3 py-1.5 bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer btn-press"
+                          >
+                            <Plus size={13} /> Add Key
+                          </button>
+                        )}
                       </div>
 
                       {clientCreds.length === 0 ? (
@@ -1778,11 +1891,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                             onChange={(e) => setNewMeetingTitle(e.target.value)}
                             className="text-xs p-2.5 bg-white border border-gray-200 rounded-xl md:col-span-2 focus:outline-none focus:ring-2 focus:ring-black/5"
                           />
-                          <input
-                            type="datetime-local"
+                          <CustomDatePicker
+                            ariaLabel="Meeting Date and Time"
+                            mode="datetime"
                             value={newMeetingDate}
-                            onChange={(e) => setNewMeetingDate(e.target.value)}
-                            className="text-xs p-2.5 bg-white border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-black/5"
+                            onChange={(val) => setNewMeetingDate(val)}
+                            triggerClassName="bg-white"
                           />
                         </div>
                         <button
@@ -1793,7 +1907,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                               eventType: 'Meeting',
                               startTime: new Date(newMeetingDate).toISOString(),
                               relatedClientId: currentClient.id,
-                              participants: [currentUser.fullName, currentClient.name]
+                              participants: [currentUser?.fullName || 'Abhinav', currentClient.name]
                             });
                             setNewMeetingTitle('');
                             setNewMeetingDate('');
@@ -1842,41 +1956,54 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
 
               {/* Modal Sticky Footer */}
               <div className="p-4 px-6 border-t border-gray-100 bg-gray-50/90 flex items-center justify-between shrink-0">
+                {canPerformAction('clients', 'delete') ? (
+                  <button
+                    type="button"
+                    onClick={() => setClientToDelete(currentClient)}
+                    className="text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Trash2 size={14} /> Delete Account
+                  </button>
+                ) : <span />}
                 <button
-                  onClick={() => setClientToDelete(currentClient)}
-                  className="text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors"
-                >
-                  <Trash2 size={14} /> Delete Account
-                </button>
-                <button
+                  type="button"
                   onClick={() => setSelectedClient(null)}
                   className="px-5 py-2.5 bg-black hover:bg-gray-800 text-white font-bold text-xs rounded-xl cursor-pointer transition-colors"
                 >
                   Close Dossier
                 </button>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+          </motion.div>
+        </NativeModal>
+      )}
 
       {/* Add Client Modal */}
       {isAddClientModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={isAddClientModalOpen}
+          onClose={() => setIsAddClientModalOpen(false)}
+          titleId="add-client-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Add New Client Account</h3>
-              <button onClick={() => setIsAddClientModalOpen(false)} className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer">
+              <h3 id="add-client-modal-title" className="font-extrabold text-lg text-gray-900">Add New Client Account</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsAddClientModalOpen(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
 
             <form onSubmit={handleCreateClient} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Company Name *</label>
                   <input
@@ -1901,7 +2028,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Email *</label>
                   <input
@@ -1925,7 +2052,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Industry</label>
                   <input
@@ -1948,7 +2075,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Total Contract Value (₹)</label>
                   <input
@@ -1960,31 +2087,28 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Account Manager</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Account Manager"
                     value={newClientData.accountManager}
-                    onChange={(e) => setNewClientData({ ...newClientData, accountManager: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicManagers.map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewClientData({ ...newClientData, accountManager: val })}
+                    options={dynamicManagers}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Assigned Partnership</label>
-                  {currentUser.role === 'Partnership' ? (
+                  {currentUser?.role === 'Partnership' ? (
                     <div className="w-full bg-lime-50 border border-lime-300 rounded-xl p-2.5 text-lime-900 font-bold flex items-center gap-1.5 truncate">
                       <span>🤝</span>
-                      <span className="truncate">{currentUser.fullName} (You)</span>
+                      <span className="truncate">{currentUser?.fullName || 'User'} (You)</span>
                     </div>
                   ) : (
-                    <select
+                    <CustomSelect
+                      ariaLabel="Assigned Partnership"
                       value={newClientData.partnerId || ''}
-                      onChange={(e) => {
-                        const selectedId = e.target.value;
+                      onChange={(selectedId) => {
                         const opt = partnershipOptions.find(p => p.id === selectedId);
                         setNewClientData({
                           ...newClientData,
@@ -1993,26 +2117,21 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                           partnerCode: opt ? opt.code : ''
                         });
                       }}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                    >
-                      <option value="">None (Direct Company Client)</option>
-                      {partnershipOptions.map(p => (
-                        <option key={p.id} value={p.id}>{p.label}</option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: '', label: 'None (Direct Company Client)' },
+                        ...partnershipOptions.map(p => ({ value: p.id, label: p.label }))
+                      ]}
+                    />
                   )}
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Account Status</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Account Status"
                     value={newClientData.status}
-                    onChange={(e) => setNewClientData({ ...newClientData, status: e.target.value as any })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Active">Active</option>
-                    <option value="Inactive">Inactive</option>
-                    <option value="On Hold">On Hold</option>
-                  </select>
+                    onChange={(val) => setNewClientData({ ...newClientData, status: val as any })}
+                    options={['Active', 'Inactive', 'On Hold']}
+                  />
                 </div>
               </div>
 
@@ -2044,26 +2163,36 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Edit Client Modal */}
       {editingClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(editingClient)}
+          onClose={() => setEditingClient(null)}
+          titleId="edit-client-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Edit Client Details</h3>
-              <button onClick={() => setEditingClient(null)} className="p-1 rounded-lg text-gray-400 hover:text-gray-900 cursor-pointer">
+              <h3 id="edit-client-modal-title" className="font-extrabold text-lg text-gray-900">Edit Client Details</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setEditingClient(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
 
             <form onSubmit={handleSaveEditClient} className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Company Name</label>
                   <input
@@ -2086,7 +2215,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Email</label>
                   <input
@@ -2108,7 +2237,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Industry</label>
                   <input
@@ -2129,43 +2258,42 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Total Contract (₹)</label>
+                  <label className="block font-bold text-gray-700 mb-1">Total Contract Override (₹)</label>
                   <input
                     type="number"
+                    min="0"
                     value={editingClient.totalValue}
-                    onChange={(e) => setEditingClient({ ...editingClient, totalValue: Number(e.target.value), outstandingAmount: Math.max(0, Number(e.target.value) - editingClient.totalPaid) })}
+                    onChange={(e) => setEditingClient({ ...editingClient, totalValue: Math.max(0, Number(e.target.value)), outstandingAmount: Math.max(0, Math.max(0, Number(e.target.value)) - editingClient.totalPaid) })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
                   />
+                  <span className="text-[10px] text-gray-400 block mt-1">Used when no linked projects/invoices exist.</span>
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Account Manager</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Account Manager"
                     value={editingClient.accountManager}
-                    onChange={(e) => setEditingClient({ ...editingClient, accountManager: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicManagers.map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setEditingClient({ ...editingClient, accountManager: val })}
+                    options={dynamicManagers}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Assigned Partnership</label>
-                  {currentUser.role === 'Partnership' ? (
+                  {currentUser?.role === 'Partnership' ? (
                     <div className="w-full bg-lime-50 border border-lime-300 rounded-xl p-2.5 text-lime-900 font-bold flex items-center gap-1.5 truncate">
                       <span>🤝</span>
-                      <span className="truncate">{editingClient.partnerName || currentUser.fullName} (Locked)</span>
+                      <span className="truncate">{editingClient.partnerName || currentUser?.fullName || 'Partner'} (Locked)</span>
                     </div>
                   ) : (
-                    <select
+                    <CustomSelect
+                      ariaLabel="Assigned Partnership"
                       value={editingClient.partnerId || ''}
-                      onChange={(e) => {
-                        const selectedId = e.target.value;
+                      onChange={(selectedId) => {
                         const opt = partnershipOptions.find(p => p.id === selectedId);
                         setEditingClient({
                           ...editingClient,
@@ -2174,26 +2302,21 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
                           partnerCode: opt ? opt.code : undefined
                         });
                       }}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                    >
-                      <option value="">None (Direct Company Client)</option>
-                      {partnershipOptions.map(p => (
-                        <option key={p.id} value={p.id}>{p.label}</option>
-                      ))}
-                    </select>
+                      options={[
+                        { value: '', label: 'None (Direct Company Client)' },
+                        ...partnershipOptions.map(p => ({ value: p.id, label: p.label }))
+                      ]}
+                    />
                   )}
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Status</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Client Status"
                     value={editingClient.status}
-                    onChange={(e) => setEditingClient({ ...editingClient, status: e.target.value as any })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Active">Active</option>
-                    <option value="Inactive">Inactive</option>
-                    <option value="On Hold">On Hold</option>
-                  </select>
+                    onChange={(val) => setEditingClient({ ...editingClient, status: val as any })}
+                    options={['Active', 'Inactive', 'On Hold']}
+                  />
                 </div>
               </div>
 
@@ -2224,12 +2347,17 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Delete Client Confirmation */}
       {clientToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(clientToDelete)}
+          onClose={() => setClientToDelete(null)}
+          titleId="delete-client-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -2238,19 +2366,21 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
-            <h3 className="font-extrabold text-base text-gray-900 mb-1">Delete Client Account?</h3>
+            <h3 id="delete-client-modal-title" className="font-extrabold text-base text-gray-900 mb-1">Delete Client Account?</h3>
             <p className="text-xs text-gray-500 mb-5">
               Are you sure you want to permanently remove <strong>{clientToDelete.company}</strong> and all linked dossiers?
             </p>
 
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setClientToDelete(null)}
                 className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDelete}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer"
               >
@@ -2258,7 +2388,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
               </button>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Quotation Preview Modal */}
@@ -2291,6 +2421,58 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ store, onNavigate, ini
         onClose={() => setClientQuotationModalClient(null)}
         store={store}
         initialClientId={clientQuotationModalClient?.id}
+      />
+
+      <BatchActionBar
+        selectedCount={selectedClientIds.length}
+        entityLabel="client(s)"
+        busy={batchBusy}
+        statusOptions={canPerformAction('clients', 'edit') ? [
+          { label: 'Active', value: 'Active' },
+          { label: 'Paused', value: 'Paused' },
+          { label: 'Churned', value: 'Churned' }
+        ] : undefined}
+        onApplyStatus={async (st) => {
+          setBatchBusy(true);
+          await batchMutateRecords('clients', selectedClientIds, 'update', { status: st });
+          setSelectedClientIds([]);
+          setBatchBusy(false);
+        }}
+        onDeleteSelected={canPerformAction('clients', 'delete') ? async () => {
+          setBatchBusy(true);
+          await batchMutateRecords('clients', selectedClientIds, 'delete');
+          setSelectedClientIds([]);
+          setBatchBusy(false);
+        } : undefined}
+        onClearSelection={() => setSelectedClientIds([])}
+      />
+
+      <CsvImportModal
+        isOpen={isCsvImportOpen}
+        onClose={() => setIsCsvImportOpen(false)}
+        entityType="clients"
+        existingRecords={clients.map(c => ({ email: c.email, phone: c.phone, company: c.company, name: c.name }))}
+        onImportRows={async (rows) => {
+          for (const r of rows) {
+            const val = Number(r.totalValue) || 0;
+            await addClient({
+              company: r.company || r.name || 'Imported Client',
+              name: r.name || r.company || 'Primary Contact',
+              email: r.email || '',
+              phone: r.phone || '',
+              industry: r.industry || 'Enterprise Technology',
+              gstTaxId: r.gstTaxId || '',
+              totalValue: val,
+              totalPaid: 0,
+              outstandingAmount: val,
+              address: r.address || '',
+              accountManager: currentUser?.fullName || 'AGX Team',
+              source: 'CSV Import',
+              status: 'Active'
+            });
+          }
+          toast.success('Clients Imported', `${rows.length} client(s) added from CSV.`);
+        }}
       />
     </div>
   );

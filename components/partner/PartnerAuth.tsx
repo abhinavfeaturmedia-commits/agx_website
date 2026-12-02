@@ -39,6 +39,7 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [shakeTrigger, setShakeTrigger] = useState(0);
+  const [existingPartner, setExistingPartner] = useState<Partner | null>(() => authService.getCurrentPartner());
 
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
@@ -134,8 +135,8 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
       regEmailRef.current?.focus();
       return;
     }
-    if (!regPassword.trim() || regPassword.trim().length < 6) {
-      setErrorMessage('Please create a password with at least 6 characters.');
+    if (!regPassword.trim() || regPassword.trim().length < 8) {
+      setErrorMessage('Please create a password with at least 8 characters.');
       setShakeTrigger((prev) => prev + 1);
       regPassRef.current?.focus();
       return;
@@ -190,10 +191,8 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
     }
   };
 
-  const existingPartner = authService.getCurrentPartner();
-
   return (
-    <div className="petalyx-theme min-h-screen w-full relative flex flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#e9eee0] text-[#121410] selection:bg-[#b4cd52] selection:text-[#121410]">
+    <div className="petalyx-theme min-h-dvh w-full relative flex flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#e9eee0] text-[#121410] selection:bg-[#b4cd52] selection:text-[#121410]">
       <CherryBlossomBackdrop petalCount={14} variant="day" showGlassSquares />
 
       <AuthGatewayHeader
@@ -308,6 +307,7 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
                     type="button"
                     onClick={() => {
                       authService.clearPartnerSession();
+                      setExistingPartner(null);
                       setErrorMessage('');
                       toast.info('Session Cleared', 'You can now sign in with another partner account.');
                       setLoginEmail('');
@@ -603,13 +603,13 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
                       name="new-password"
                       type={showRegPassword ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={8}
                       autoComplete="new-password"
                       aria-describedby="partner-password-hint"
                       enterKeyHint="done"
                       value={regPassword}
                       onChange={(e) => setRegPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
+                      placeholder="Minimum 8 characters"
                       className="petalyx-input pl-9 pr-11 py-2"
                     />
                     <button
@@ -623,7 +623,7 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
                     </button>
                   </div>
                   <p id="partner-password-hint" className="text-[10.5px] text-[#121410]/50 mt-1">
-                    At least 6 characters. Browser password generators supported.
+                    At least 8 characters. Browser password generators supported.
                   </p>
                 </div>
 
@@ -640,7 +640,7 @@ export const PartnerAuth: React.FC<PartnerAuthProps> = ({
                           key={method}
                           className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold text-center transition-all cursor-pointer select-none ${
                             active
-                              ? 'bg-[var(--olive)] text-[#f3f8e4] shadow-xs'
+                              ? 'bg-[var(--olive)] text-[#f3f8e4] shadow-sm'
                               : 'text-[#2c3a10]/75 hover:text-[#121410]'
                           }`}
                         >

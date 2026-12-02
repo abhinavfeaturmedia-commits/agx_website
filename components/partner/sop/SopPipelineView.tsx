@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import {
   PartnerReferral, LeadStageSop, LEAD_STAGES_SOP,
-  AgxProductCategory, AGX_PRODUCT_CATEGORIES
+  AgxProductCategory, AGX_PRODUCT_CATEGORIES, normalizeCommissionRate
 } from '../../../types/crm';
 import { CustomSelect } from '../../ui/CustomSelect';
 
@@ -15,6 +15,8 @@ interface SopPipelineViewProps {
   referrals: PartnerReferral[];
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  statusFilter?: 'ALL' | 'NEW' | 'WON' | 'COMPLETED';
+  onStatusFilterChange?: (status: 'ALL' | 'NEW' | 'WON' | 'COMPLETED') => void;
   onOpenSubmitModal: () => void;
   onOpenQualifyModal: (referral: PartnerReferral) => void;
   onOpenDemoModal: (referral: PartnerReferral) => void;
@@ -27,6 +29,8 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
   referrals,
   searchQuery,
   onSearchChange,
+  statusFilter = 'ALL',
+  onStatusFilterChange,
   onOpenSubmitModal,
   onOpenQualifyModal,
   onOpenDemoModal,
@@ -47,6 +51,16 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
       (ref.city && ref.city.toLowerCase().includes(searchQuery.toLowerCase()));
 
     if (!matchesSearch) return false;
+
+    if (statusFilter === 'NEW' && !['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL SENT'].includes(ref.dealStatus)) {
+      return false;
+    }
+    if (statusFilter === 'WON' && ref.dealStatus !== 'WON') {
+      return false;
+    }
+    if (statusFilter === 'COMPLETED' && !['COMPLETED', 'IN PROGRESS'].includes(ref.dealStatus) && (ref.totalPaid || 0) <= 0) {
+      return false;
+    }
 
     if (selectedProductFilter !== 'ALL' && ref.productCategory !== selectedProductFilter && ref.projectType !== selectedProductFilter) {
       return false;
@@ -83,6 +97,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
           <div className="flex items-center gap-2">
             <div className="flex items-center bg-gray-100 p-1 rounded-xl">
               <button
+                type="button"
                 onClick={() => setViewMode('table')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   viewMode === 'table' ? 'bg-white text-black shadow-xs' : 'text-gray-500 hover:text-black'
@@ -91,6 +106,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
                 Table View
               </button>
               <button
+                type="button"
                 onClick={() => setViewMode('kanban')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                   viewMode === 'kanban' ? 'bg-white text-black shadow-xs' : 'text-gray-500 hover:text-black'
@@ -101,6 +117,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={onOpenSubmitModal}
               className="px-4 py-2.5 rounded-2xl bg-black hover:bg-gray-800 text-white font-extrabold text-xs shadow-md transition-all cursor-pointer flex items-center gap-1.5 btn-press"
             >
@@ -122,6 +139,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
             { id: 'outcome', label: '5. Won / Lost (12-14)' }
           ].map(g => (
             <button
+              type="button"
               key={g.id}
               onClick={() => setSelectedCategoryGroup(g.id)}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
@@ -133,6 +151,31 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
               {g.label}
             </button>
           ))}
+
+          {onStatusFilterChange && (
+            <>
+              <span className="text-[10px] font-bold uppercase text-gray-400 ml-2">Status:</span>
+              {([
+                { id: 'ALL', label: 'All Deals' },
+                { id: 'NEW', label: 'Active' },
+                { id: 'WON', label: 'Won' },
+                { id: 'COMPLETED', label: 'Completed' }
+              ] as const).map(st => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => onStatusFilterChange(st.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    statusFilter === st.id
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </>
+          )}
 
           <span className="text-[10px] font-bold uppercase text-gray-400 ml-2">Product:</span>
           <div className="min-w-[150px]">
@@ -190,7 +233,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
                     const stageMeta = LEAD_STAGES_SOP.find(s => s.stage === currentStage) || LEAD_STAGES_SOP[0];
                     const isQualified = Boolean(ref.qualification?.isQualified);
                     const cashCollected = ref.cashCollectedAmount || ref.totalPaid || 0;
-                    const commissionOnCash = Math.round(cashCollected * (ref.commissionRate || partnerRate));
+                    const commissionOnCash = Math.round(cashCollected * normalizeCommissionRate(ref.commissionRate, partnerRate));
 
                     return (
                       <tr
@@ -366,9 +409,16 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
             { id: 'outcome', title: '5. Won / Lost', stages: LEAD_STAGES_SOP.slice(11) }
           ].map(col => {
             const colStages = col.stages.map(s => s.stage);
-            const colReferrals = filteredReferrals.filter(r =>
-              colStages.includes((r.sopStage || 'Prospect Identified') as any)
-            );
+            const colReferrals = filteredReferrals.filter(r => {
+              const effectiveStage: LeadStageSop =
+                r.sopStage ||
+                (['WON', 'IN PROGRESS', 'COMPLETED'].includes(r.dealStatus)
+                  ? 'Won — Advance Received'
+                  : r.dealStatus === 'LOST'
+                  ? 'Lost'
+                  : 'Prospect Identified');
+              return colStages.includes(effectiveStage as any);
+            });
 
             return (
               <div
@@ -417,6 +467,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
 
                           <div className="flex items-center justify-between pt-1 gap-1 text-[10px]">
                             <button
+                              type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onManageProspect(ref);
@@ -427,6 +478,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
                             </button>
                             <div className="flex items-center gap-2">
                               <button
+                                type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onOpenQualifyModal(ref);
@@ -436,6 +488,7 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
                                 Qualify
                               </button>
                               <button
+                                type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onOpenDemoModal(ref);
@@ -446,6 +499,43 @@ export const SopPipelineView: React.FC<SopPipelineViewProps> = ({
                               </button>
                             </div>
                           </div>
+
+                          {/* Quick SOP Stage Step Controls */}
+                          {(() => {
+                            const idx = LEAD_STAGES_SOP.findIndex(s => s.stage === currentStage);
+                            const prevS = idx > 0 && idx <= 11 ? LEAD_STAGES_SOP[idx - 1] : null;
+                            const nextS = idx >= 0 && idx < 11 ? LEAD_STAGES_SOP[idx + 1] : null;
+                            return (prevS || nextS) ? (
+                              <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-gray-200/70 text-[10px]">
+                                {prevS ? (
+                                  <button
+                                    type="button"
+                                    title={`Move back to ${prevS.stage}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onUpdateStage(ref.id, prevS.stage);
+                                    }}
+                                    className="px-2 py-0.5 rounded-lg bg-white border border-gray-200 hover:border-gray-400 text-gray-600 font-bold cursor-pointer truncate max-w-[48%]"
+                                  >
+                                    ← #{prevS.stepNumber}
+                                  </button>
+                                ) : <span />}
+                                {nextS ? (
+                                  <button
+                                    type="button"
+                                    title={`Advance to ${nextS.stage}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onUpdateStage(ref.id, nextS.stage);
+                                    }}
+                                    className="px-2 py-0.5 rounded-lg bg-black hover:bg-gray-800 text-white font-bold cursor-pointer truncate max-w-[58%]"
+                                  >
+                                    Next #{nextS.stepNumber} →
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null;
+                          })()}
                         </div>
                       );
                     })

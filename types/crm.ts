@@ -26,21 +26,25 @@ export type CrmModuleKey =
   | 'audit'
   | 'settings';
 
+export type ModuleAction = 'view' | 'create' | 'edit' | 'delete';
+export type ModuleActionPermissions = Partial<Record<ModuleAction, boolean>>;
+export type PermissionGrant = boolean | ModuleActionPermissions;
+
 export interface ModulePermissions {
-  dashboard?: boolean;
-  leads?: boolean;
-  clients?: boolean;
-  projects?: boolean;
-  tasks?: boolean;
-  issues?: boolean;
-  finance?: boolean;
-  partners?: boolean;
-  documents?: boolean;
-  vault?: boolean;
-  calendar?: boolean;
-  analytics?: boolean;
-  audit?: boolean;
-  settings?: boolean;
+  dashboard?: PermissionGrant;
+  leads?: PermissionGrant;
+  clients?: PermissionGrant;
+  projects?: PermissionGrant;
+  tasks?: PermissionGrant;
+  issues?: PermissionGrant;
+  finance?: PermissionGrant;
+  partners?: PermissionGrant;
+  documents?: PermissionGrant;
+  vault?: PermissionGrant;
+  calendar?: PermissionGrant;
+  analytics?: PermissionGrant;
+  audit?: PermissionGrant;
+  settings?: PermissionGrant;
 }
 
 export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, Record<CrmModuleKey, boolean>> = {
@@ -185,10 +189,28 @@ export interface UserProfile {
   passwordHash?: string;
   isActive?: boolean;
   permissions?: ModulePermissions;
+  twoFactorEnabled?: boolean;
   lastActiveAt?: string;
   createdAt?: string;
   updatedAt?: string;
 }
+
+export const hasActionPermission = (
+  permissions: ModulePermissions | undefined,
+  role: UserRole | undefined,
+  moduleKey: CrmModuleKey,
+  action: ModuleAction = 'view'
+): boolean => {
+  if (role === 'Super Admin') return true;
+  const grant = permissions?.[moduleKey] ?? (role ? ROLE_DEFAULT_PERMISSIONS[role]?.[moduleKey] : false);
+  if (typeof grant === 'boolean') return grant;
+  if (grant && typeof grant === 'object') {
+    if (grant[action] !== undefined) return Boolean(grant[action]);
+    if (action !== 'view' && grant.view === false) return false;
+    return Boolean(grant.view ?? grant.edit ?? grant.create ?? grant.delete);
+  }
+  return false;
+};
 
 export type LeadStatus = 
   | 'NEW' 
@@ -287,12 +309,14 @@ export interface ProjectMilestone {
   id: string;
   projectId: string;
   title: string;
+  description?: string;
   dueDate: string;
   status: 'Pending' | 'In Progress' | 'Completed';
   progress: number;
   amount: number;
   invoiceId?: string;
   isBilled?: boolean;
+  isInvoiced?: boolean;
 }
 
 export interface Project {
@@ -340,6 +364,8 @@ export interface Task {
   estimatedHours: number;
   actualHours: number;
   originIssueId?: string;
+  subtasks?: { id: string; title: string; done: boolean }[];
+  comments?: { id: string; author: string; text: string; createdAt: string }[];
   createdAt: string;
   updatedAt: string;
 }
@@ -358,7 +384,7 @@ export type QuotationItem = InvoiceItem;
 
 export type QuotationStatus = 'Draft' | 'Sent' | 'Accepted' | 'Declined' | 'Expired' | 'Converted';
 
-export type Currency = 'INR' | 'USD' | 'EUR' | 'GBP';
+export type Currency = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED';
 
 export interface Quotation {
   id: string;
@@ -403,7 +429,7 @@ export interface Quotation {
   updatedAt?: string;
 }
 
-export type InvoiceStatus = 'Draft' | 'Sent' | 'Paid' | 'Partially Paid' | 'Overdue';
+export type InvoiceStatus = 'Draft' | 'Sent' | 'Paid' | 'Partially Paid' | 'Overdue' | 'Cancelled';
 
 export interface Invoice {
   id: string;
@@ -438,7 +464,40 @@ export interface Invoice {
   status: InvoiceStatus;
   notes?: string;
   termsConditions?: string;
+  isRecurring?: boolean;
+  recurringInterval?: 'Monthly' | 'Quarterly' | 'Yearly';
+  nextRecurringDate?: string;
+  parentRecurringId?: string;
+  documentKind?: 'Invoice' | 'Credit Note';
+  creditNoteForInvoiceId?: string;
+  paymentLinkUrl?: string;
+  reminderHistory?: { sentAt: string; channel: string; note?: string }[];
   createdAt: string;
+}
+
+export interface CompanySettings {
+  id: string;
+  companyName: string;
+  enterpriseName: string;
+  legalEntity: string;
+  tagline: string;
+  website: string;
+  gstin: string;
+  pan: string;
+  hsnDefault: string;
+  address: string;
+  bankName: string;
+  accountHolderName: string;
+  accountNumber: string;
+  ifsc: string;
+  upiId: string;
+  signatoryName: string;
+  designation: string;
+  invoicePrefix: string;
+  quotationPrefix: string;
+  defaultTaxRate: number;
+  fxRates: Record<Currency, number>;
+  updatedAt?: string;
 }
 
 export type PaymentStatus = 'Pending' | 'Partially Paid' | 'Paid' | 'Overdue' | 'Refunded';
@@ -486,8 +545,120 @@ export interface Expense {
   createdAt: string;
 }
 
-export type AgreementType = 'Master Service Agreement' | 'NDA' | 'Statement of Work' | 'Retainer' | 'Proposal';
-export type AgreementStatus = 'Draft' | 'Sent' | 'Signed' | 'Expired' | 'Cancelled';
+export type AgreementType = 'Master Service Agreement' | 'NDA' | 'Statement of Work' | 'Retainer' | 'Proposal' | 'Client Onboarding Kit';
+export type AgreementStatus =
+  | 'Draft'
+  | 'Sent'
+  | 'Viewed'
+  | 'Partially Signed'
+  | 'Signed'
+  | 'Declined'
+  | 'Voided'
+  | 'Expired'
+  | 'Cancelled';
+
+export type AgreementFieldType =
+  | 'signature'
+  | 'initials'
+  | 'date'
+  | 'text'
+  | 'checkbox'
+  | 'name'
+  | 'email'
+  | 'company';
+
+export interface AgreementRoleConfig {
+  id: string;
+  name: string;
+  color: string;
+  order: number;
+  isCounterSigner?: boolean;
+}
+
+export interface AgreementFieldSchema {
+  id: string;
+  roleId: string;
+  type: AgreementFieldType;
+  label: string;
+  required: boolean;
+  page: number; // 1-based page index
+  xPct: number; // 0..100 percentage of page width
+  yPct: number; // 0..100 percentage of page height
+  wPct: number; // percentage width
+  hPct: number; // percentage height
+  defaultValue?: string;
+  placeholder?: string;
+}
+
+export interface AgreementSectionSchema {
+  id: string;
+  title: string;
+  plainSummary?: string;
+  body: string;
+}
+
+export interface AgreementTemplateBody {
+  subtitle?: string;
+  intro?: string;
+  sections: AgreementSectionSchema[];
+  footerNote?: string;
+}
+
+export interface AgreementTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  category: AgreementType;
+  sourceType: 'smart_html' | 'pdf';
+  templateBody?: AgreementTemplateBody;
+  fileUrl?: string;
+  pageCount: number;
+  roles: AgreementRoleConfig[];
+  fields: AgreementFieldSchema[];
+  isDefault?: boolean;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type AgreementSignerStatus = 'Pending' | 'Viewed' | 'Signed' | 'Declined';
+
+export interface AgreementSigner {
+  id: string;
+  agreementId: string;
+  roleId: string;
+  roleName: string;
+  signerOrder: number;
+  name: string;
+  email: string;
+  phone?: string;
+  company?: string;
+  signingToken: string;
+  status: AgreementSignerStatus;
+  signatureData?: string;
+  signatureType?: 'draw' | 'type' | 'upload' | 'stamp';
+  fieldValues?: Record<string, string | boolean>;
+  viewedAt?: string;
+  signedAt?: string;
+  declinedAt?: string;
+  declineReason?: string;
+  ipAddress?: string;
+  userAgent?: string;
+  createdAt: string;
+}
+
+export interface AgreementEvent {
+  id: string;
+  agreementId: string;
+  signerId?: string;
+  eventType: 'created' | 'sent' | 'viewed' | 'started' | 'signed' | 'declined' | 'voided' | 'completed' | 'reminded';
+  actorName: string;
+  actorEmail?: string;
+  ipAddress?: string;
+  userAgent?: string;
+  metadata?: Record<string, any>;
+  createdAt: string;
+}
 
 export interface Agreement {
   id: string;
@@ -505,6 +676,19 @@ export interface Agreement {
   status: AgreementStatus;
   signedDate?: string;
   fileUrl?: string;
+  templateId?: string;
+  signingMode?: 'manual' | 'esig';
+  signingOrder?: 'parallel' | 'sequential';
+  renderedBody?: AgreementTemplateBody | null;
+  fields?: AgreementFieldSchema[];
+  fieldValues?: Record<string, string | boolean>;
+  signedFileUrl?: string;
+  certificateHash?: string;
+  declinedReason?: string;
+  sentAt?: string;
+  completedAt?: string;
+  signers?: AgreementSigner[];
+  events?: AgreementEvent[];
   createdAt: string;
 }
 
@@ -537,7 +721,9 @@ export interface CredentialVaultItem {
   projectName?: string;
   notes?: string;
   accessRoles: UserRole[];
-  environment?: 'Production' | 'Staging' | 'Sandbox';
+  environment?: 'Production' | 'Staging' | 'Sandbox' | 'Development' | 'Internal';
+  rotationReminderDays?: number;
+  lastRotatedAt?: string;
   status?: 'Active' | 'Pending Sync' | 'Client Uploaded';
   createdAt: string;
   updatedAt: string;
@@ -583,8 +769,8 @@ export interface AuditLog {
   id: string;
   userName: string;
   userRole: UserRole;
-  actionType: 'CREATE' | 'UPDATE' | 'DELETE' | 'STATUS_CHANGE' | 'REVEAL_SECRET' | 'CONVERT_LEAD' | 'PAYMENT_RECORDED' | 'CONVERT_TO_INVOICE';
-  entityType: 'User' | 'Lead' | 'Client' | 'Project' | 'Task' | 'Invoice' | 'Payment' | 'Expense' | 'Credential' | 'Agreement' | 'Issue' | 'Partner' | 'Quotation';
+  actionType: 'CREATE' | 'UPDATE' | 'DELETE' | 'STATUS_CHANGE' | 'REVEAL_SECRET' | 'CONVERT_LEAD' | 'PAYMENT_RECORDED' | 'CONVERT_TO_INVOICE' | 'LOGIN_FAILED';
+  entityType: 'User' | 'Lead' | 'Client' | 'Project' | 'Task' | 'Invoice' | 'Payment' | 'Expense' | 'Credential' | 'Agreement' | 'Issue' | 'Partner' | 'Quotation' | 'Document' | 'System';
   entityId?: string;
   description: string;
   beforeState?: any;
@@ -792,6 +978,33 @@ export const LEAD_STAGES_SOP: LeadStageSopMetadata[] = [
   { stage: 'Nurture / Future Opportunity', stepNumber: 14, category: 'outcome', description: 'Timing postponed; set follow-up date for next quarter', color: 'bg-purple-50 text-purple-800 border-purple-300' },
 ];
 
+export const SOP_STAGE_TO_DEAL_STATUS: Record<LeadStageSop, PartnerReferral['dealStatus']> = {
+  'Prospect Identified': 'NEW',
+  'Prospect Researched': 'NEW',
+  'First Contact Attempted': 'CONTACTED',
+  'Conversation Established': 'CONTACTED',
+  'Problem Identified': 'CONTACTED',
+  'Qualified': 'QUALIFIED',
+  'Demo Scheduled': 'QUALIFIED',
+  'Demo Completed': 'QUALIFIED',
+  'Proposal Requested': 'PROPOSAL SENT',
+  'Proposal Sent': 'PROPOSAL SENT',
+  'Negotiation / Decision Pending': 'PROPOSAL SENT',
+  'Won — Advance Received': 'WON',
+  'Lost': 'LOST',
+  'Nurture / Future Opportunity': 'CONTACTED',
+};
+
+export function normalizeCommissionRate(rate?: number | null, fallback = 0.10): number {
+  const numeric = Number(rate);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    const fb = Number(fallback);
+    if (!Number.isFinite(fb) || fb <= 0) return 0.10;
+    return fb >= 1 ? fb / 100 : fb;
+  }
+  return numeric >= 1 ? numeric / 100 : numeric;
+}
+
 export interface QualificationChecklist {
   targetCategoryFit: boolean;
   identifiedProblem: string;
@@ -922,6 +1135,16 @@ export interface PartnerReferral {
   qualification?: QualificationChecklist;
   demoRequestId?: string;
   demoScheduledAt?: string;
+  utrSubmissions?: Array<{
+    id: string;
+    amount: number;
+    utrNumber: string;
+    paymentDate: string;
+    notes?: string;
+    reportedBy?: string;
+    reportedAt?: string;
+    status?: 'Pending Verification' | 'Verified' | 'Rejected';
+  }>;
   problemIdentified?: string;
   currentProcess?: string;
   cashCollectedAmount?: number;
@@ -1106,7 +1329,8 @@ export const getEffectivePartnerRate = (
   }
 
   const tierInfo = calculatePartnerTier(billingVolume);
-  const rate = partner.commissionRate || tierInfo.commissionRate;
+  // Dynamic tier calculation governs standard partners unless Super Admin sets an explicit custom rate override
+  const rate = tierInfo.commissionRate;
   const percentage = Math.round(rate * 100);
   return {
     rate,
@@ -1131,7 +1355,7 @@ export interface PartnerPayout {
   payoutDate: string;
   paymentMethod: string;
   transactionRef?: string;
-  status: 'Pending' | 'Completed' | 'Failed';
+  status: 'Pending' | 'Completed' | 'Failed' | 'Rejected';
   notes?: string;
   tdsRate?: number; // e.g. 0.05 for 5% TDS
   tdsAmount?: number;

@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { SlidersHorizontal, X, Check, Target, AlertCircle } from 'lucide-react';
 import { Partner, AgxProductCategory, AGX_PRODUCT_CATEGORIES } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
 import { CustomSelect } from '../../ui/CustomSelect';
+import { NativeModal } from '../../ui/NativeModal';
 
 interface SprintFocusModalProps {
   partner: Partner;
@@ -25,6 +26,12 @@ export const SprintFocusModal: React.FC<SprintFocusModalProps> = ({
     partner.secondaryProductFocus || 'Car Rental CRM / GaadiDesk'
   );
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setPrimary(partner.primaryProductFocus || 'Pre-owned Car CRM');
+    setSecondary(partner.secondaryProductFocus || 'Car Rental CRM / GaadiDesk');
+  }, [partner.primaryProductFocus, partner.secondaryProductFocus, isOpen]);
+
   if (!isOpen) return null;
 
   const handleSave = (e: React.FormEvent) => {
@@ -41,20 +48,25 @@ export const SprintFocusModal: React.FC<SprintFocusModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="sprint-focus-modal-title"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="w-full max-w-lg bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
+        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto crm-scrollbar bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
       >
         <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 to-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-black text-[#CCFF00] font-black flex items-center justify-center">
+            <div className="w-10 h-10 rounded-2xl bg-black text-[#CCFF00] font-black flex items-center justify-center shrink-0">
               <SlidersHorizontal size={20} />
             </div>
             <div>
-              <h3 className="font-extrabold text-base text-gray-900 font-['Outfit']">
+              <h3 id="sprint-focus-modal-title" className="font-extrabold text-base text-gray-900 font-['Outfit']">
                 Configure 7-Day Sprint Product Focus
               </h3>
               <p className="text-xs text-gray-500">
@@ -63,8 +75,10 @@ export const SprintFocusModal: React.FC<SprintFocusModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close sprint focus modal"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors"
+            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
@@ -126,7 +140,7 @@ export const SprintFocusModal: React.FC<SprintFocusModalProps> = ({
           </div>
         </form>
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };
 

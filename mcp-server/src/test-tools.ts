@@ -3,6 +3,16 @@ import { searchLeads, createLead, updateLead, logLeadActivity } from './tools/le
 import { getFinancialSummary } from './tools/finance.js';
 import { searchClients } from './tools/clients.js';
 import { getTasks } from './tools/tasks.js';
+import {
+  listAgreements,
+  listDocuments,
+  queryVaultCredentials,
+  getAuditLogs,
+  getCompanySettings,
+  listTrash,
+  getTeamWorkload,
+  getOverdueInvoices,
+} from './tools/extended.js';
 
 async function runVerification() {
   console.log('==============================================');
@@ -59,6 +69,34 @@ async function runVerification() {
   } else {
     console.log('❌ Lead creation failed:', testLead.error);
   }
+
+  console.log('\n[5/5] Testing Phase 4.7 extended read tools...');
+  const extChecks = await Promise.all([
+    listAgreements({ limit: 5 }),
+    listDocuments({ limit: 5 }),
+    queryVaultCredentials({ limit: 5 }),
+    getAuditLogs({ limit: 5 }),
+    getCompanySettings(),
+    listTrash({ limit: 5 }),
+    getTeamWorkload(),
+    getOverdueInvoices(),
+  ]);
+  for (const res of extChecks) {
+    if (!res.success) {
+      console.error('❌ Extended tool failed:', res.message, res.error);
+      process.exit(1);
+    }
+  }
+  const vaultCheck = extChecks[2];
+  if (Array.isArray(vaultCheck.data)) {
+    for (const row of vaultCheck.data) {
+      if ('password_encrypted' in row || 'api_key_encrypted' in row) {
+        console.error('❌ Security breach: Vault secret field leaked via MCP tool!');
+        process.exit(1);
+      }
+    }
+  }
+  console.log(`✅ All ${extChecks.length} extended MCP tool checks passed (vault secrets confirmed masked).`);
 
   console.log('\n==============================================');
   console.log('       Verification Completed Successfully    ');

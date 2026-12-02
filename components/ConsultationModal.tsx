@@ -21,9 +21,9 @@ const BOTTLENECKS = [
 ];
 
 const TIME_LEAKS = [
-  { id: 'light', range: '5–15 hrs/week', loss: '~$1,500/mo Burn Rate', desc: '1–2 operators spending partial time on admin' },
-  { id: 'medium', range: '15–40 hrs/week', loss: '~$4,500/mo Burn Rate', desc: 'Full-time headcount trapped in manual work' },
-  { id: 'heavy', range: '40+ hrs/week', loss: '~$8,000+/mo Burn Rate', desc: 'Multiple department bottlenecks holding back growth' },
+  { id: 'light', range: '5–15 hrs/week', loss: '~₹1,25,000/mo Operational Drag', desc: '1–2 operators spending partial time on admin' },
+  { id: 'medium', range: '15–40 hrs/week', loss: '~₹3,75,000/mo Operational Drag', desc: 'Full-time headcount trapped in manual work' },
+  { id: 'heavy', range: '40+ hrs/week', loss: '~₹6,50,000+/mo Operational Drag', desc: 'Multiple department bottlenecks holding back growth' },
 ];
 
 export const ConsultationModal: React.FC<ConsultationModalProps> = ({
@@ -43,9 +43,30 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
   const [honeypot, setHoneypot] = useState('');
-  const [isOfflineSaved, setIsOfflineSaved] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; email?: string }>({});
+  const [createdLeadId, setCreatedLeadId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+
+  const validateField = (field: 'name' | 'email', val: string) => {
+    setFieldErrors(prev => {
+      const next = { ...prev };
+      if (field === 'name') {
+        if (!val.trim()) next.name = 'Please enter your full name.';
+        else delete next.name;
+      }
+      if (field === 'email') {
+        const trimmed = val.trim();
+        if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+          next.email = 'Please enter a valid work email address.';
+        } else {
+          delete next.email;
+        }
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -53,20 +74,26 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
       if (initialNotes) setNotes(initialNotes);
       if (initialEmail) setEmail(initialEmail);
       setStep(1);
+      setSubmitError(null);
+      setFieldErrors({});
+      setCreatedLeadId(null);
       setIsSuccess(false);
     }
   }, [isOpen, initialService, initialNotes, initialEmail]);
 
   const handleNext = () => {
+    setSubmitError(null);
     setStep(prev => Math.min(3, prev + 1) as any);
   };
 
   const handleBack = () => {
+    setSubmitError(null);
     setStep(prev => Math.max(1, prev - 1) as any);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
 
     // 0. Anti-spam bot honeypot trap
     if (honeypot.trim()) {
@@ -76,8 +103,16 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
       return;
     }
 
-    if (!name.trim() || !email.trim()) {
-      toast.error('Required Fields', 'Please enter your name and work email.');
+    const errs: { name?: string; email?: string } = {};
+    if (!name.trim()) errs.name = 'Please enter your full name.';
+    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      errs.email = 'Please enter a valid work email address.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      const msg = errs.name || errs.email || 'Please enter your name and work email.';
+      setSubmitError(msg);
+      toast.error('Required Fields', msg);
       return;
     }
 
@@ -89,9 +124,9 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
         ? (sessionStorage.getItem('agx_partner_ref') || localStorage.getItem('agx_partner_ref')) 
         : '') || '';
 
-      // 1. Create Lead in CRM MySQL Database
+      // Atomically submit Lead + Partner Referral linking + Staff Alert via public server endpoint
       const estDealVal = selectedLeak.includes('40+') ? 350000 : 150000;
-      const createdLead = await crmService.createLead({
+      const pubRes = await crmService.submitPublicConsultation({
         name: name.trim(),
         company: company.trim() || 'Direct Client',
         phone: phone.trim() || null,
@@ -103,85 +138,30 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
         probability: 70,
         source: partnerRef ? `Partner Referral (${partnerRef})` : 'Website Diagnostic',
         partnerCode: partnerRef || undefined,
-        assignedTo: 'Abhinav (Super Admin)',
+        botTrapField: honeypot || undefined,
         priority: 'High',
         status: 'NEW',
-        notes: `Operational Bottleneck: ${selectedBottleneck}\nWeekly Time Loss: ${selectedLeak}\n${partnerRef ? `Referred By Partner Code: ${partnerRef}\n` : ''}Client Notes: ${notes || 'Requested custom 14-day automation blueprint.'}`
+        notes: `Operational Bottleneck: ${selectedBottleneck}\nWeekly Time Loss: ${selectedLeak}\n${partnerRef ? `Referred By Partner Code: ${partnerRef}\n` : ''}Client Notes: ${notes || 'Requested custom 30-day automation blueprint.'}`
       });
 
-      // 1b. If partner code exists, resolve partner and create partner referral entry
-      if (partnerRef && createdLead?.id) {
-        try {
-          const partner = await crmService.findPartnerByCode(partnerRef);
-          if (partner) {
-            await crmService.createPartnerReferral({
-              partnerId: partner.id,
-              leadId: createdLead.id,
-              clientName: name.trim(),
-              clientEmail: email.trim().toLowerCase(),
-              clientPhone: phone.trim() || undefined,
-              company: company.trim() || 'Direct Client',
-              projectType: selectedBottleneck || 'AI Automation',
-              dealValue: estDealVal,
-              totalPaid: 0,
-              pendingPayment: estDealVal,
-              dealStatus: 'NEW',
-              paymentStatus: 'Pending',
-              commissionRate: (partner.commissionRate && partner.commissionRate >= 1 ? partner.commissionRate / 100 : (partner.commissionRate || 0.10)),
-              commissionEarned: 0,
-              commissionPaid: 0,
-              notes: `Inbound lead from partner referral code ${partnerRef}. Selected bottleneck: ${selectedBottleneck}`
-            });
-
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(new CustomEvent('agx_crm_partner_updated'));
-            }
-          }
-        } catch (partnerErr) {
-          console.warn('Could not auto-link partner referral:', partnerErr);
-        }
+      if (!pubRes.success) {
+        throw new Error(pubRes.error || 'Failed to save your consultation request in MySQL database.');
       }
 
-      // 2. Trigger Real-time Staff Alert in CRM Notifications
-      await crmService.createNotification({
-        title: 'New High-Intent Diagnostic Lead ⚡',
-        message: `${name.trim()} (${company.trim() || 'Direct'}) requested blueprint for ${selectedBottleneck} (${selectedLeak}).${partnerRef ? ` [Ref: ${partnerRef}]` : ''}`,
-        type: 'urgent'
-      });
+      if ((pubRes as any).id) {
+        setCreatedLeadId(String((pubRes as any).id));
+      }
+
+      if (pubRes && (pubRes as any).referralLinked && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('agx_crm_partner_updated'));
+      }
 
       setIsSuccess(true);
-      setIsOfflineSaved(false);
       toast.success('Blueprint Reserved', 'A Solution Architect will prepare your 14-day roadmap.');
     } catch (err: any) {
-      console.warn('Inbound lead capture fallback to offline queue:', err);
-      try {
-        const estDealVal = selectedLeak.includes('40+') ? 350000 : 150000;
-        const offlineQueue = JSON.parse(localStorage.getItem('agx_offline_leads') || '[]');
-        offlineQueue.push({
-          name: name.trim(),
-          company: company.trim() || 'Direct Client',
-          phone: phone.trim() || null,
-          email: email.trim().toLowerCase(),
-          whatsapp: phone.trim() || null,
-          location: 'Website Inbound Wizard (Offline Queued)',
-          interestedService: selectedBottleneck,
-          estimatedDealValue: estDealVal,
-          probability: 70,
-          source: (typeof window !== 'undefined' ? (sessionStorage.getItem('agx_partner_ref') || localStorage.getItem('agx_partner_ref')) : '') || 'Website Diagnostic',
-          assignedTo: 'Abhinav (Super Admin)',
-          priority: 'High',
-          status: 'NEW',
-          notes: `Operational Bottleneck: ${selectedBottleneck}\nWeekly Time Loss: ${selectedLeak}\nQueued offline due to connectivity hiccup.\nClient Notes: ${notes || 'Requested custom 14-day automation blueprint.'}`,
-          queuedAt: new Date().toISOString()
-        });
-        localStorage.setItem('agx_offline_leads', JSON.stringify(offlineQueue));
-        setIsSuccess(true);
-        setIsOfflineSaved(true);
-        toast.info('Saved Offline', 'Your blueprint request is queued locally and will sync once connected.');
-      } catch (storageErr) {
-        setIsSuccess(true);
-        toast.success('Inquiry Received', 'Thank you! We have registered your request.');
-      }
+      const msg = err?.message || 'Unable to connect to the CRM server. Please try again in a moment.';
+      setSubmitError(msg);
+      toast.error('Submission Failed', msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -194,7 +174,9 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
     setPhone('');
     setNotes('');
     setHoneypot('');
-    setIsOfflineSaved(false);
+    setSubmitError(null);
+    setFieldErrors({});
+    setCreatedLeadId(null);
     setStep(1);
     setIsSuccess(false);
     onClose();
@@ -220,7 +202,7 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                 AG<span className="text-[#CCFF00]">X</span>
               </span>
               <span id="consultation-modal-title" className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-[#CCFF00]/10 text-[#CCFF00] border border-[#CCFF00]/20 font-bold uppercase tracking-wider">
-                14-Day Diagnostic Blueprint
+                30-Day Diagnostic Blueprint
               </span>
             </div>
             
@@ -254,7 +236,7 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                 Diagnostic Request Confirmed
               </h3>
               <p className="text-xs text-white/70 leading-relaxed max-w-sm mx-auto font-light">
-                Your request has been routed to the <strong>AGX Solutions Engineering Desk</strong>. An architect will review your bottleneck and prepare your tailored 14-day architecture proposal.
+                Your request has been routed to the <strong>AGX Solutions Engineering Desk</strong>. An architect will review your bottleneck and prepare your tailored 30-day delivery proposal.
               </p>
 
               <div className="bg-white/5 p-4 rounded-xl border border-white/10 text-left text-xs space-y-1.5 my-4">
@@ -267,37 +249,45 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                   <strong className="text-[#CCFF00]">{selectedLeak}</strong>
                 </div>
                 <div className="flex justify-between text-white/60">
-                  <span>Guarantee Protection:</span>
-                  <strong className="text-emerald-400">30-Day Zero-Risk Active</strong>
+                  <span>Delivery Protection:</span>
+                  <strong className="text-emerald-400">Work-Free-Until-ROI &amp; Staging Previews</strong>
                 </div>
               </div>
-
-              {/* If saved offline, show transparent notice */}
-              {isOfflineSaved && (
-                <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 text-xs text-amber-200 text-left space-y-1">
-                  <div className="font-bold flex items-center gap-1.5 text-amber-400">
-                    <span>⚡ Saved in Resilient Offline Queue</span>
-                  </div>
-                  <p className="text-[11px] text-amber-200/80 leading-relaxed">
-                    Cloud servers experienced a brief connectivity delay, so we safely cached your blueprint request in your browser. It will automatically synchronize as soon as connection is restored.
-                  </p>
-                </div>
-              )}
 
               <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3 flex-wrap">
                 <a
                   href={`https://calendly.com/abhinavagxprience/agx-automation-diagnostic?name=${encodeURIComponent(name.trim())}&email=${encodeURIComponent(email.trim())}`}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => {
+                    crmService.trackConsultationIntent({
+                      leadId: createdLeadId || undefined,
+                      channel: 'Calendly',
+                      email: email.trim().toLowerCase(),
+                      name: name.trim(),
+                      company: company.trim() || undefined,
+                      service: selectedBottleneck
+                    });
+                  }}
                   className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer btn-press"
                 >
                   <Calendar size={14} />
                   <span>Schedule Strategy Call (20 min)</span>
                 </a>
                 <a
-                  href={`https://wa.me/918698324316?text=${encodeURIComponent(`Hi AGX, I just submitted the 14-Day Diagnostic Blueprint for ${selectedBottleneck} (${selectedLeak}). My name is ${name.trim()} from ${company.trim() || 'our team'}.`)}`}
+                  href={`https://wa.me/918669197971?text=${encodeURIComponent(`Hi AGX, I just submitted the 30-Day Diagnostic Blueprint for ${selectedBottleneck} (${selectedLeak}). My name is ${name.trim()} from ${company.trim() || 'our team'}.`)}`}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => {
+                    crmService.trackConsultationIntent({
+                      leadId: createdLeadId || undefined,
+                      channel: 'WhatsApp',
+                      email: email.trim().toLowerCase(),
+                      name: name.trim(),
+                      company: company.trim() || undefined,
+                      service: selectedBottleneck
+                    });
+                  }}
                   className="w-full sm:w-auto px-5 py-3 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer btn-press"
                 >
                   <Phone size={14} />
@@ -429,7 +419,7 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                       3. Where Should We Deliver Your Blueprint?
                     </h3>
                     <p className="text-white/50 text-xs mt-1">
-                      Includes custom architecture diagram, 14-day timeline & guarantee terms.
+                      Includes custom architecture diagram, 30-day delivery timeline &amp; Work-Free-Until-ROI terms.
                     </p>
                   </div>
 
@@ -446,10 +436,21 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                         autoComplete="name"
                         enterKeyHint="next"
                         value={name}
-                        onChange={(e) => setName(e.target.value)}
+                        onChange={(e) => {
+                          setName(e.target.value);
+                          if (fieldErrors.name) validateField('name', e.target.value);
+                        }}
+                        onBlur={(e) => validateField('name', e.target.value)}
+                        aria-invalid={Boolean(fieldErrors.name)}
+                        aria-describedby={fieldErrors.name ? 'consultation-name-error' : undefined}
                         placeholder="Marcus Chen"
-                        className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-[#CCFF00]"
+                        className={`w-full bg-white/5 border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/20 focus:outline-none ${
+                          fieldErrors.name ? 'border-rose-400 focus:border-rose-400' : 'border-white/10 focus:border-[#CCFF00]'
+                        }`}
                       />
+                      {fieldErrors.name && (
+                        <p id="consultation-name-error" role="alert" className="text-[10px] text-rose-300 mt-1">{fieldErrors.name}</p>
+                      )}
                     </div>
 
                     <div>
@@ -484,10 +485,21 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                         spellCheck={false}
                         enterKeyHint="next"
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (fieldErrors.email) validateField('email', e.target.value);
+                        }}
+                        onBlur={(e) => validateField('email', e.target.value)}
+                        aria-invalid={Boolean(fieldErrors.email)}
+                        aria-describedby={fieldErrors.email ? 'consultation-email-error' : undefined}
                         placeholder="marcus@omnilog.io"
-                        className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-[#CCFF00]"
+                        className={`w-full bg-white/5 border rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/20 focus:outline-none ${
+                          fieldErrors.email ? 'border-rose-400 focus:border-rose-400' : 'border-white/10 focus:border-[#CCFF00]'
+                        }`}
                       />
+                      {fieldErrors.email && (
+                        <p id="consultation-email-error" role="alert" className="text-[10px] text-rose-300 mt-1">{fieldErrors.email}</p>
+                      )}
                     </div>
 
                     <div>
@@ -503,7 +515,7 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                         enterKeyHint="done"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+1 (555) 019-2834"
+                        placeholder="+91 86691 97971"
                         className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-[#CCFF00]"
                       />
                     </div>
@@ -533,6 +545,12 @@ export const ConsultationModal: React.FC<ConsultationModalProps> = ({
                       className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder-white/20 focus:outline-none focus:border-[#CCFF00] resize-none"
                     />
                   </div>
+
+                  {submitError && (
+                    <div role="alert" aria-live="polite" className="bg-red-500/10 border border-red-500/30 rounded-xl px-3.5 py-2.5 text-xs text-red-200">
+                      {submitError}
+                    </div>
+                  )}
 
                   <div className="pt-2 flex items-center justify-between">
                     <button

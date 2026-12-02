@@ -43,6 +43,10 @@ Options -Indexes
 </IfModule>
 
 # Browser Caching for Fast Assets
+<IfModule mod_mime.c>
+  AddType text/javascript .mjs
+</IfModule>
+
 <IfModule mod_expires.c>
   ExpiresActive On
   ExpiresByType image/jpg "access plus 1 year"

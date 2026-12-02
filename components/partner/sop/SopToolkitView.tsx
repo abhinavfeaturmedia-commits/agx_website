@@ -16,7 +16,7 @@ export const SopToolkitView: React.FC<SopToolkitViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const handleCopy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(text).catch(() => {});
     setCopiedId(id);
     toast.success('Copied to Clipboard', 'Ready to use on call or WhatsApp.');
     setTimeout(() => setCopiedId(null), 3000);
@@ -228,7 +228,7 @@ ${partnerName}`
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex items-center gap-1.5 p-1 bg-gray-100 rounded-2xl shrink-0">
+        <div className="flex items-center gap-1.5 p-1 bg-gray-100 rounded-2xl shrink-0 flex-wrap max-w-full overflow-x-auto">
           {[
             { id: 'scripts', label: 'Call Scripts', icon: PhoneCall },
             { id: 'objections', label: '7 Objections', icon: ShieldAlert },
@@ -239,6 +239,7 @@ ${partnerName}`
             const isActive = activeCategory === tab.id;
             return (
               <button
+                type="button"
                 key={tab.id}
                 onClick={() => setActiveCategory(tab.id as any)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${

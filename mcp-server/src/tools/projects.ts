@@ -138,3 +138,50 @@ export async function updateProject(params: {
     return formatError('Unexpected error updating project', err);
   }
 }
+
+/**
+ * Update a project milestone status, progress percentage, amount, or due date
+ */
+export async function updateMilestone(params: {
+  id?: string;
+  title?: string;
+  status?: 'Pending' | 'In Progress' | 'Completed';
+  progress?: number;
+  due_date?: string;
+  amount?: number;
+  is_invoiced?: boolean;
+}): Promise<ToolResult> {
+  try {
+    if (!params.id && !params.title) {
+      return formatError('Either milestone id or title is required.');
+    }
+
+    let q = supabase.from('project_milestones').select('*');
+    if (params.id) q = q.eq('id', params.id);
+    else q = q.ilike('title', `%${params.title}%`);
+
+    const { data: matches, error: findErr } = await q.limit(1);
+    if (findErr) return formatError('Failed to look up milestone', findErr);
+    if (!matches || matches.length === 0) return formatError('Milestone not found.');
+    const milestone = matches[0];
+
+    const updates: Record<string, any> = {};
+    if (params.status !== undefined) updates.status = params.status;
+    if (params.progress !== undefined) updates.progress = Math.min(100, Math.max(0, Number(params.progress) || 0));
+    if (params.due_date !== undefined) updates.due_date = params.due_date;
+    if (params.amount !== undefined) updates.amount = Number(params.amount) || 0;
+    if (params.is_invoiced !== undefined) updates.is_invoiced = Boolean(params.is_invoiced);
+
+    const { data, error } = await supabase
+      .from('project_milestones')
+      .update(updates)
+      .eq('id', milestone.id)
+      .select()
+      .single();
+
+    if (error) return formatError('Failed to update milestone', error);
+    return formatSuccess(`Milestone "${milestone.title}" updated (Status: ${data.status}, Progress: ${data.progress}%)`, data);
+  } catch (err) {
+    return formatError('Unexpected error updating milestone', err);
+  }
+}

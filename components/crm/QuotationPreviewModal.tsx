@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { X, Printer, ArrowRight, Copy, Check, CheckCircle2 } from 'lucide-react';
 import { Quotation, QuotationStatus } from '../../types/crm';
-import { AGX_BRAND, numberToIndianWords, formatDisplayDate } from '../../lib/pdfTemplates';
+import { formatCurrencyAmount, getCurrencySymbol } from '../../lib/crmHelpers';
+import { AGX_BRAND, getActiveBrandConfig, numberToIndianWords, formatDisplayDate } from '../../lib/pdfTemplates';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
+import { NativeModal } from '../ui/NativeModal';
 
 interface QuotationPreviewModalProps {
   quotation: Quotation | null;
@@ -23,11 +25,15 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
 
   if (!quotation) return null;
 
+  const brand = getActiveBrandConfig();
+  const qCurrency = quotation.currency || 'INR';
+  const sym = getCurrencySymbol(qCurrency);
+  const fmt = (n: number) => formatCurrencyAmount(n, qCurrency);
   const isGst = quotation.isGst !== false;
   const effectiveGstin = quotation.clientGstin || 'Unregistered / Commercial Partner';
   const gstType = quotation.gstType || 'IGST';
   const taxRate = isGst ? (quotation.taxRate ?? 18) : 0;
-  const hsnCode = quotation.hsnSacCode || AGX_BRAND.defaultSacCode;
+  const hsnCode = quotation.hsnSacCode || brand.defaultSacCode;
 
   // Tax calculations
   const cgstAmount = isGst && gstType === 'CGST_SGST' ? Math.round((quotation.tax || 0) / 2) : (quotation.cgst || 0);
@@ -60,10 +66,10 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
     const summary = `📄 *Commercial Quotation: ${quotation.quotationNumber}*\n` +
       `Client: ${quotation.companyName || quotation.clientName}\n` +
       `Valid Until: ${quotation.validUntil}\n` +
-      `Total Commercial Value: ₹${quotation.total.toLocaleString('en-IN')}\n` +
+      `Total Commercial Value: ${fmt(quotation.total)}\n` +
       `Status: ${quotation.status}\n` +
       `Scope Items:\n` +
-      (quotation.items || []).map((it, idx) => `  ${idx + 1}. ${it.description} (Qty: ${it.quantity || 1}) - ₹${Number(it.total || 0).toLocaleString('en-IN')}`).join('\n');
+      (quotation.items || []).map((it, idx) => `  ${idx + 1}. ${it.description} (Qty: ${it.quantity || 1}) - ${fmt(Number(it.total || 0))}`).join('\n');
 
     navigator.clipboard.writeText(summary);
     setCopiedLink(true);
@@ -82,22 +88,26 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-xs overflow-y-auto">
+    <NativeModal
+      isOpen={Boolean(quotation)}
+      onClose={onClose}
+      titleId="quotation-preview-modal-title"
+      backdropClassName="backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.96 }}
         animate={{ opacity: 1, scale: 1 }}
-        exit={{ opacity: 0, scale: 0.96 }}
-        className="bg-white rounded-3xl max-w-4xl w-full shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[96vh]"
+        className="bg-white rounded-3xl max-w-4xl w-full shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[94dvh]"
       >
         {/* Modal Controls Header */}
         <div className="p-4 sm:px-6 bg-slate-900 text-white flex items-center justify-between flex-shrink-0 border-b border-slate-800 flex-wrap gap-2">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-black border border-white/20 flex items-center justify-center shadow-inner overflow-hidden shrink-0">
               <img src="/agx-brandmark-icon.png" alt="AGX" className="w-full h-full object-cover" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-extrabold text-sm text-white tracking-tight">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 id="quotation-preview-modal-title" className="font-extrabold text-sm text-white tracking-tight">
                   Quotation {quotation.quotationNumber}
                 </h3>
                 <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider ${
@@ -112,14 +122,15 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                   {quotation.status}
                 </span>
               </div>
-              <span className="text-[11px] text-slate-400 block mt-0.5 font-medium">
+              <span className="text-[11px] text-slate-400 block mt-0.5 font-medium truncate">
                 Official Commercial Proposal &bull; Valid until {quotation.validUntil}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
+              type="button"
               onClick={handleCopySummary}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors btn-press"
               title="Copy Summary to Clipboard"
@@ -128,8 +139,9 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
               <span>{copiedLink ? 'Copied' : 'Copy'}</span>
             </button>
             <button
+              type="button"
               onClick={handlePrint}
-              className="px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b5e600] text-black text-xs font-black flex items-center gap-2 shadow-lg shadow-[#CCFF00]/10 cursor-pointer transition-all btn-press"
+              className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b5e600] text-black text-xs font-black flex items-center gap-2 shadow-lg shadow-[#CCFF00]/10 cursor-pointer transition-all btn-press"
               title="Print or Save as Vector PDF"
             >
               <Printer size={14} className="text-black" />
@@ -137,6 +149,7 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
             </button>
             {quotation.status !== 'Converted' && onConvertToInvoice && (
               <button
+                type="button"
                 onClick={() => onConvertToInvoice(quotation.id)}
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md cursor-pointer transition-colors btn-press"
               >
@@ -145,6 +158,8 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
               </button>
             )}
             <button
+              type="button"
+              aria-label="Close quotation preview"
               onClick={onClose}
               className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
             >
@@ -154,18 +169,18 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
         </div>
 
         {/* Printable Quotation Sheet Preview */}
-        <div className="p-6 sm:p-10 overflow-y-auto flex-1 text-xs text-[#1D1D1F] bg-[#F5F5F7]">
-          <div className="max-w-[780px] mx-auto bg-white p-8 sm:p-10 rounded-2xl shadow-xs border border-black/5 relative">
+        <div className="p-3 sm:p-8 overflow-y-auto crm-scrollbar flex-1 text-xs text-[#1D1D1F] bg-[#F5F5F7]">
+          <div className="max-w-[780px] mx-auto bg-white p-4 sm:p-10 rounded-2xl shadow-sm border border-black/5 relative">
             {/* Document Header */}
             <div className="flex flex-col sm:flex-row justify-between items-start pb-6 border-b border-[#E5E5EA] gap-4">
               <div className="flex items-start gap-3.5">
-                <img src="/agx-brandmark-icon.png" alt="AGX" className="w-11 h-11 shrink-0 rounded-xl object-cover shadow-xs" />
+                <img src="/agx-brandmark-icon.png" alt="AGX" className="w-11 h-11 shrink-0 rounded-xl object-cover shadow-sm" />
                 <div>
                   <h1 className="text-lg font-bold text-[#1D1D1F] tracking-tight leading-tight">{AGX_BRAND.enterpriseName}</h1>
                   <p className="text-[11px] font-semibold text-[#515154] mt-0.5">{AGX_BRAND.legalEntity} &bull; {AGX_BRAND.tagline}</p>
                   <p className="text-[9.5px] text-[#86868B] mt-1.5 leading-relaxed">
-                    MSME Udyam: <strong className="text-[#1D1D1F]">{AGX_BRAND.udyamRegNo}</strong> &bull; Shops &amp; Est. Reg: <strong className="text-[#1D1D1F]">{AGX_BRAND.gumastaRegNo}</strong> &bull; <span className="whitespace-nowrap">PAN: <strong className="text-[#1D1D1F]">{AGX_BRAND.pan}</strong></span><br />
-                    {AGX_BRAND.addressLine1}, {AGX_BRAND.addressLine2} &bull; <span className="whitespace-nowrap">Mobile: <strong className="text-[#1D1D1F]">+91&nbsp;86691&nbsp;97971</strong></span> &bull; {AGX_BRAND.email}
+                    GSTIN: <strong className="text-[#1D1D1F]">{AGX_BRAND.gstin}</strong> &bull; MSME Udyam: <strong className="text-[#1D1D1F]">{AGX_BRAND.udyamRegNo}</strong> &bull; Shops &amp; Est.: <strong className="text-[#1D1D1F]">{AGX_BRAND.gumastaRegNo}</strong> &bull; <span className="whitespace-nowrap">PAN: <strong className="text-[#1D1D1F]">{AGX_BRAND.pan}</strong></span><br />
+                    {AGX_BRAND.addressLine1}, {AGX_BRAND.addressLine2} &bull; <span className="whitespace-nowrap">Mobile: <strong className="text-[#1D1D1F]">{AGX_BRAND.phone}</strong></span> &bull; {AGX_BRAND.email}
                   </p>
                 </div>
               </div>
@@ -203,11 +218,14 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                 </span>
                 <h4 className="font-bold text-sm text-[#1D1D1F] mb-1.5">{quotation.companyName || quotation.clientName}</h4>
                 <div className="space-y-1 text-[10px]">
-                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Attention Contact:</span><span className="font-semibold text-[#1D1D1F]">{quotation.leadName || quotation.clientName}</span></div>
+                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Attention Contact:</span><span className="font-semibold text-[#1D1D1F]">{quotation.contactPerson || quotation.leadName || quotation.clientName}</span></div>
+                  {quotation.clientAddress && (
+                    <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Client Address:</span><span className="font-semibold text-[#1D1D1F]">{quotation.clientAddress}</span></div>
+                  )}
                   <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Client Status / GST:</span><span className="font-semibold text-[#1D1D1F]">{quotation.clientGstin ? 'Registered (' + quotation.clientGstin + ')' : 'Commercial Partner (Non-GST / Exempt)'}</span></div>
                   <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Target Engagement:</span><span className="font-semibold text-[#1D1D1F]">{quotation.projectName || 'AI Systems Engineering & Bespoke Automation'}</span></div>
                   <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Place of Supply:</span><span className="font-semibold text-[#1D1D1F]">{isGst ? (gstType === 'CGST_SGST' ? 'Maharashtra (27) - Intra-State' : 'Inter-State Supply') : 'Commercial Supply under MSME Exemption'}</span></div>
-                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Official Dispatch:</span><span className="font-semibold text-[#1D1D1F]">{quotation.clientEmail || 'Direct Counterparty Ledger'}</span></div>
+                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Reference Contact:</span><span className="font-semibold text-[#1D1D1F]">{quotation.clientEmail || 'Direct Counterparty Ledger'}</span></div>
                 </div>
               </div>
 
@@ -218,16 +236,16 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                 <div className="text-[10px] space-y-1">
                   <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Date of Issuance:</span><strong className="text-[#1D1D1F] font-semibold">{formatDisplayDate(quotation.issueDate)}</strong></div>
                   <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Proposal Valid Until:</span><strong className="text-[#0071E3] font-semibold">{formatDisplayDate(quotation.validUntil)}</strong></div>
-                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Tax Regime:</span><strong className="text-[#1D1D1F] font-semibold">{isGst ? (gstType === 'CGST_SGST' ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST 18%)') : 'Zero-Rated / MSME Exemption'}</strong></div>
+                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Tax Regime:</span><strong className="text-[#1D1D1F] font-semibold">{isGst ? (gstType === 'CGST_SGST' ? `Intra-State (CGST + SGST ${taxRate}%)` : `Inter-State (IGST ${taxRate}%)`) : 'Zero-Rated / MSME Exemption'}</strong></div>
                   <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Primary SAC Code:</span><strong className="font-mono text-[#1D1D1F] font-semibold">{hsnCode}</strong></div>
-                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Transaction Currency:</span><strong className="text-[#1D1D1F] font-semibold">INR (₹)</strong></div>
+                  <div className="flex items-baseline"><span className="w-28 text-[#86868B] shrink-0 font-medium">Transaction Currency:</span><strong className="text-[#1D1D1F] font-semibold">{qCurrency} ({sym.trim()})</strong></div>
                 </div>
               </div>
             </div>
 
             {/* Scope & Deliverables Table */}
-            <div className="border-t border-[#E5E5EA] border-b border-[#E5E5EA] mb-6">
-              <table className="w-full text-left text-xs">
+            <div tabIndex={0} role="region" aria-label="Quotation deliverables" className="overflow-x-auto border-t border-b border-[#E5E5EA] mb-6">
+              <table className="w-full min-w-[540px] text-left text-xs">
                 <thead className="bg-[#FAFAFA] text-[#86868B] text-[8.5px] font-semibold uppercase tracking-wider border-b-[1.5px] border-b-[#1D1D1F]">
                   <tr>
                     <th className="py-2.5 px-3 text-center w-12">#</th>
@@ -247,8 +265,8 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                       </td>
                       <td className="py-3.5 px-3 text-center align-top font-mono text-[11px] text-[#86868B]">{item.hsnSac || hsnCode}</td>
                       <td className="py-3.5 px-3 text-center align-top font-semibold">{item.quantity || 1}</td>
-                      <td className="py-3.5 px-3 text-right align-top font-mono text-[#1D1D1F]">₹{Number(item.unitPrice || 0).toLocaleString('en-IN')}</td>
-                      <td className="py-3.5 px-4 text-right align-top font-semibold font-mono text-[#1D1D1F]">₹{Number(item.total || 0).toLocaleString('en-IN')}</td>
+                      <td className="py-3.5 px-3 text-right align-top font-mono text-[#1D1D1F]">{fmt(Number(item.unitPrice || 0))}</td>
+                      <td className="py-3.5 px-4 text-right align-top font-semibold font-mono text-[#1D1D1F]">{fmt(Number(item.total || 0))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -264,7 +282,7 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                     Total Commercial Value in Words:
                   </span>
                   <div className="text-xs font-semibold text-[#1D1D1F] mt-0.5">
-                    {amountWords}
+                    {qCurrency === 'INR' ? amountWords : `${qCurrency} ${Number(quotation.total || 0).toLocaleString('en-US')}`}
                   </div>
                 </div>
 
@@ -273,7 +291,7 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                   <span className="font-bold uppercase text-[#1D1D1F] block tracking-wider text-[9px]">
                     Next Steps Following Approval
                   </span>
-                  <div>1. Return this signed commercial proposal to <strong>{AGX_BRAND.email}</strong>.</div>
+                  <div>1. Approve this commercial proposal with your account coordinator.</div>
                   <div>2. A statutory Tax Invoice will be initiated along with access provisioning.</div>
                   <div>3. Architecture sprints commence within 48 business hours.</div>
                 </div>
@@ -284,13 +302,13 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                 <div>
                   <div className="flex justify-between text-[#6E6E73]">
                     <span>Scope Subtotal:</span>
-                    <span className="font-mono font-semibold text-[#1D1D1F]">₹{Number(quotation.subtotal || quotation.total).toLocaleString('en-IN')}</span>
+                    <span className="font-mono font-semibold text-[#1D1D1F]">{fmt(Number(quotation.subtotal || quotation.total))}</span>
                   </div>
 
                   {Boolean(quotation.discountAmount && quotation.discountAmount > 0) && (
                     <div className="flex justify-between text-[#2E7D32] font-medium">
                       <span>Commercial Discount:</span>
-                      <span className="font-mono">- ₹{Number(quotation.discountAmount).toLocaleString('en-IN')}</span>
+                      <span className="font-mono">- {fmt(Number(quotation.discountAmount))}</span>
                     </div>
                   )}
 
@@ -299,23 +317,23 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                       <>
                         <div className="flex justify-between text-[#6E6E73] mt-1">
                           <span>CGST ({taxRate / 2}%):</span>
-                          <span className="font-mono text-[#1D1D1F]">₹{Number(cgstAmount).toLocaleString('en-IN')}</span>
+                          <span className="font-mono text-[#1D1D1F]">{fmt(Number(cgstAmount))}</span>
                         </div>
                         <div className="flex justify-between text-[#6E6E73] mt-1">
                           <span>SGST ({taxRate / 2}%):</span>
-                          <span className="font-mono text-[#1D1D1F]">₹{Number(sgstAmount).toLocaleString('en-IN')}</span>
+                          <span className="font-mono text-[#1D1D1F]">{fmt(Number(sgstAmount))}</span>
                         </div>
                       </>
                     ) : (
                       <div className="flex justify-between text-[#6E6E73] mt-1">
                         <span>Estimated IGST ({taxRate}%):</span>
-                        <span className="font-mono text-[#1D1D1F]">₹{Number(igstAmount || quotation.tax || 0).toLocaleString('en-IN')}</span>
+                        <span className="font-mono text-[#1D1D1F]">{fmt(Number(igstAmount || quotation.tax || 0))}</span>
                       </div>
                     )
                   ) : (
                     <div className="flex justify-between text-[#86868B] mt-1">
                       <span>Tax (MSME Exemption):</span>
-                      <span className="font-mono">₹0</span>
+                      <span className="font-mono">{sym}0</span>
                     </div>
                   )}
                 </div>
@@ -324,15 +342,15 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
                   <div className="border-t-[1.5px] border-[#1D1D1F] my-2" />
                   <div className="flex justify-between items-baseline pt-1">
                     <span className="text-xs font-bold text-[#1D1D1F]">Estimated Grand Total:</span>
-                    <span className="font-mono text-base font-bold text-[#1D1D1F]">₹{Number(quotation.total || 0).toLocaleString('en-IN')}</span>
+                    <span className="font-mono text-base font-bold text-[#1D1D1F]">{fmt(Number(quotation.total || 0))}</span>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Statutory MSME Declaration */}
+            {/* Statutory GST & MSME Declaration */}
             <div className="bg-[#F5F5F7] border border-[#E5E5EA] text-[#515154] p-3 rounded-xl text-[9.5px] leading-relaxed mb-4">
-              <strong>MSME & Statutory Declaration:</strong> Issued by <strong>{AGX_BRAND.enterpriseName}</strong>, registered as a Micro Enterprise under Government of India MSME (Udyam: <strong>{AGX_BRAND.udyamRegNo}</strong>) and Maharashtra Shops & Establishments Act (Reg: <strong>{AGX_BRAND.gumastaRegNo}</strong>). Supply covered under SAC Code 998313 (AI Automation & Systems Engineering). Reverse charge mechanism is <strong>Not Applicable</strong>.
+              <strong>{isGst ? 'GST & MSME Declaration:' : 'MSME & Statutory Declaration:'}</strong> Issued by <strong>{AGX_BRAND.enterpriseName}</strong> (GSTIN: <strong>{AGX_BRAND.gstin}</strong>), registered as a Micro Enterprise under Government of India MSME (Udyam: <strong>{AGX_BRAND.udyamRegNo}</strong>) and Maharashtra Shops &amp; Establishments Act (Reg: <strong>{AGX_BRAND.gumastaRegNo}</strong>). Supply covered under SAC Code {hsnCode} ({AGX_BRAND.sacDescription}).{isGst ? '' : ' Non-GST / zero-rated export terms apply where applicable.'}
             </div>
 
             {/* Terms of Commercial Engagement */}
@@ -347,8 +365,8 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
             </div>
 
             {/* Executive Dual Signature Letterhead */}
-            <div className="grid grid-cols-2 gap-6 pt-4 border-t border-[#E5E5EA] text-[10px]">
-              <div className="p-3.5 rounded-xl border border-[#E5E5EA] relative bg-white flex flex-col justify-between min-h-[110px]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-[#E5E5EA] text-[10px]">
+              <div className="p-3.5 rounded-xl border border-[#E5E5EA] relative bg-white flex flex-col justify-between min-h-[118px]">
                 <div className="flex justify-between items-center mb-1">
                   <span className="font-semibold uppercase text-[#86868B] text-[8.5px] tracking-wider">
                     For {AGX_BRAND.enterpriseName}
@@ -441,6 +459,6 @@ export const QuotationPreviewModal: React.FC<QuotationPreviewModalProps> = ({
           </div>
         )}
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };

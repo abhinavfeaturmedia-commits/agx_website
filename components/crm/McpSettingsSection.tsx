@@ -9,6 +9,7 @@ import {
   ChevronDown, CheckCheck
 } from 'lucide-react';
 import { useCrmStore } from '../../lib/crmStore';
+import { apiClient } from '../../lib/apiClient';
 import { toast } from '../../lib/toastStore';
 import { BotAvatar } from 'bot-avatars';
 import { ThinkingOrb } from 'thinking-orbs';
@@ -45,120 +46,15 @@ interface AiActivityLog {
   status: 'Success' | 'Failed';
 }
 
-const CONNECTED_ACCOUNTS: ConnectedAccount[] = [
-  {
-    id: 'claude',
-    name: 'Claude Desktop',
-    provider: 'Anthropic',
-    type: 'Local Desktop Subprocess',
-    status: 'Ready',
-    transport: 'stdio pipe',
-    portOrPath: 'mcp-server/dist/index.js',
-    authMethod: 'Direct Stdio IPC',
-    activeToolsCount: 48,
-    iconBg: 'bg-amber-50 text-amber-600 border-amber-200',
-    iconColor: '#D97706',
-    description: 'Subprocess communication via stdio JSON-RPC. Look for the hammer icon to manage leads, tasks, and financials directly in chat.',
-    capabilities: ['Full CRUD Access', 'Instant MySQL Sync', 'Lead & Deal Pipeline', 'Financial Analytics']
-  },
-  {
-    id: 'antigravity',
-    name: 'Google Antigravity IDE',
-    provider: 'Google DeepMind',
-    type: 'Built-in Agent Tooling',
-    status: 'Active',
-    transport: 'Stdio Process',
-    portOrPath: '~/.gemini/config/mcp_config.json',
-    authMethod: 'Local Stdio',
-    activeToolsCount: 48,
-    iconBg: 'bg-cyan-50 text-cyan-600 border-cyan-200',
-    iconColor: '#0891B2',
-    description: 'Native agent integration inside Antigravity. The AI pair programmer uses AGX CRM tools to query sprints, tasks, and client specs.',
-    capabilities: ['Autonomous Agent Tools', 'Project Milestone Status', 'DB Schema Insights', 'Live Task Management']
-  },
-  {
-    id: 'cursor',
-    name: 'Cursor IDE',
-    provider: 'Anysphere',
-    type: 'Code Editor Feature',
-    status: 'Ready',
-    transport: 'MCP JSON-RPC 2.0',
-    portOrPath: '.cursor/mcp.json',
-    authMethod: 'Local Process',
-    activeToolsCount: 48,
-    iconBg: 'bg-blue-50 text-blue-600 border-blue-200',
-    iconColor: '#2563EB',
-    description: 'Integrated directly into Cursor editor settings. Query bugs, tasks, and client requirements in inline agent chat.',
-    capabilities: ['Task & Bug Lookup', 'Project Milestone Status', 'Sprint Auditing', 'Inline Editor Calls']
-  },
-  {
-    id: 'chatgpt',
-    name: 'ChatGPT Assistant',
-    provider: 'OpenAI (Mobile & Web)',
-    type: 'Netlify Serverless (24/7 Cloud)',
-    status: 'Ready',
-    transport: 'HTTP REST / OpenAPI 3.0',
-    portOrPath: 'agxperience.netlify.app/api/*',
-    authMethod: 'Bearer Token (Encrypted)',
-    activeToolsCount: 48,
-    iconBg: 'bg-emerald-50 text-emerald-600 border-emerald-200',
-    iconColor: '#059669',
-    description: 'Hosted 24/7 on Netlify serverless functions. Allows the ChatGPT mobile app on iOS/Android to manage leads and tasks anytime without your laptop powered on.',
-    capabilities: ['24/7 Cloud Available', 'Mobile Voice Dictation', 'Task & Lead CRUD', 'No Laptop Needed']
-  },
-  {
-    id: 'gemini',
-    name: 'Google Gemini & Automations',
-    provider: 'Google DeepMind',
-    type: 'REST API / Webhook Bridge',
-    status: 'Configured',
-    transport: 'Function Declarations / POST',
-    portOrPath: 'POST /api/tools/:name',
-    authMethod: 'Bearer Token Header',
-    activeToolsCount: 48,
-    iconBg: 'bg-purple-50 text-purple-600 border-purple-200',
-    iconColor: '#7C3AED',
-    description: 'Exposes standard REST endpoints callable from Google AI Studio, custom Python scripts, n8n, or Zapier automations.',
-    capabilities: ['Automated Reporting', 'n8n & Zapier Triggers', 'Scheduled Batch Sync', 'Webhook Dispatch']
-  }
-];
-
-const INITIAL_AI_LOGS: AiActivityLog[] = [
-  {
-    id: 'log-1',
-    timestamp: 'Just now',
-    aiPlatform: 'Claude Desktop',
-    toolUsed: 'create_lead',
-    summary: 'Captured lead "Dr. Sameer" • Deal value ₹80,000 • High Priority',
-    status: 'Success'
-  },
-  {
-    id: 'log-2',
-    timestamp: '4 mins ago',
-    aiPlatform: 'ChatGPT',
-    toolUsed: 'log_lead_activity',
-    summary: 'Logged WhatsApp note for Nexa Retail: "Customer agreed to proposal v2"',
-    status: 'Success'
-  },
-  {
-    id: 'log-3',
-    timestamp: '12 mins ago',
-    aiPlatform: 'Claude Desktop',
-    toolUsed: 'get_financial_summary',
-    summary: 'Calculated pipeline volume (₹75,000) and verified zero overdue invoices',
-    status: 'Success'
-  },
-  {
-    id: 'log-4',
-    timestamp: '22 mins ago',
-    aiPlatform: 'Cursor',
-    toolUsed: 'update_task',
-    summary: 'Updated task "Verify MySQL MCP connection" to COMPLETED',
-    status: 'Success'
-  }
-];
-
 const MCP_TOOLS_CATALOG = [
+  {
+    module: 'Executive Intelligence & Sales',
+    badge: 'AI Strategy',
+    tools: [
+      { name: 'get_daily_briefing', desc: '10-second morning briefing: today\'s follow-ups, urgent tasks, and overdue receivables.', args: ['none'] },
+      { name: 'convert_lead_to_client', desc: 'Deal Won pipeline: marks Won, creates client, starts project & assigns onboarding tasks.', args: ['lead_name', 'project_name', 'project_value', 'service_type'] }
+    ]
+  },
   {
     module: 'Leads & Pipeline',
     badge: 'CRM Core',
@@ -190,25 +86,29 @@ const MCP_TOOLS_CATALOG = [
     ]
   },
   {
-    module: 'Tasks & Engineering',
+    module: 'Tasks & Engineering Workload',
     badge: 'Workflows',
     tools: [
       { name: 'get_tasks', desc: 'Retrieve tasks due today, urgent tasks, or filter by assignee.', args: ['status', 'priority', 'assigned_to', 'due_today'] },
       { name: 'create_task', desc: 'Create a new task linked to project, client, or sales lead.', args: ['title', 'priority', 'assigned_to', 'due_date', 'project_name'] },
-      { name: 'update_task', desc: 'Mark completed or update status, actual hours, and notes.', args: ['title', 'status', 'actual_hours', 'assigned_to'] }
+      { name: 'update_task', desc: 'Mark completed or update status, actual hours, and notes.', args: ['title', 'status', 'actual_hours', 'assigned_to'] },
+      { name: 'get_team_workload', desc: 'Check team capacity, open tasks, overdue counts, and estimated vs actual hours per assignee.', args: ['none'] }
     ]
   },
   {
-    module: 'Finance & Invoices',
+    module: 'Finance, Invoices, Quotes & Expenses',
     badge: 'Revenue',
     tools: [
       { name: 'get_financial_summary', desc: 'Total invoiced, collected revenue, outstanding balances, and pipeline margin.', args: ['none'] },
-      { name: 'create_quotation', desc: '1-Click proposal quotation generator with itemized deliverables & 18% GST.', args: ['client_name', 'amount', 'items', 'valid_days'] },
       { name: 'list_quotations', desc: 'Search and inspect commercial proposals and quotations by client or status.', args: ['client_name', 'status', 'limit'] },
-      { name: 'create_invoice', desc: 'Issue milestone invoice with GST calculation, due dates, and payment notes.', args: ['client_name', 'amount', 'due_days', 'notes'] },
+      { name: 'create_quotation', desc: '1-Click proposal quotation generator with itemized deliverables & 18% GST.', args: ['client_name', 'amount', 'items', 'valid_days'] },
       { name: 'list_invoices', desc: 'Filter and inspect client invoices by payment state (Paid, Overdue, Draft).', args: ['client_name', 'status', 'limit'] },
-      { name: 'get_overdue_invoices', desc: 'Overdue receivables chaser with pre-drafted polite WhatsApp & Email reminders.', args: ['none'] },
-      { name: 'record_payment', desc: 'Record received payment, mark invoice paid, and update client balance.', args: ['invoice_number', 'amount', 'payment_method'] }
+      { name: 'create_invoice', desc: 'Issue milestone invoice with GST calculation, due dates, and payment notes.', args: ['client_name', 'amount', 'due_days', 'notes'] },
+      { name: 'issue_credit_note', desc: 'Issue a GST-aligned Credit Note document linked to a parent invoice.', args: ['invoice_number', 'credit_amount', 'reason'] },
+      { name: 'get_overdue_invoices', desc: 'Overdue collectibles checker with copyable payment reminder text.', args: ['none'] },
+      { name: 'record_payment', desc: 'Record received payment, mark invoice paid, and update client balance.', args: ['invoice_number', 'amount', 'payment_method'] },
+      { name: 'list_expenses', desc: 'List expenses and calculate total operating spend by category.', args: ['category', 'limit'] },
+      { name: 'record_expense', desc: 'Record operational expense, SaaS tool, or cloud cost with vendor details.', args: ['amount', 'description', 'category', 'vendor'] }
     ]
   },
   {
@@ -216,76 +116,143 @@ const MCP_TOOLS_CATALOG = [
     badge: 'Meetings',
     tools: [
       { name: 'get_upcoming_events', desc: 'Fetch upcoming client meetings, demos, and deadlines for next 7-30 days.', args: ['days_ahead', 'event_type', 'limit'] },
-      { name: 'schedule_event', desc: 'Schedule new client follow-up, demo call, or project deadline.', args: ['title', 'start_time', 'meeting_url', 'client_name'] },
-      { name: 'process_meeting_transcript', desc: 'Auto-file call notes/transcripts into CRM, set next follow-up, and create action tasks.', args: ['client_name', 'transcript_or_notes', 'action_items', 'next_follow_up'] }
+      { name: 'schedule_event', desc: 'Schedule new client follow-up, demo call, or project deadline.', args: ['title', 'start_time', 'meeting_url', 'client_name'] }
     ]
   },
   {
-    module: 'Executive Intelligence & Sales',
-    badge: 'AI Strategy',
+    module: 'Partners, SOP Reports & Legal',
+    badge: 'Channels',
     tools: [
-      { name: 'get_daily_briefing', desc: '10-second morning briefing: today\'s follow-ups, urgent tasks, and overdue receivables.', args: ['none'] },
-      { name: 'convert_lead_to_client', desc: 'Deal Won pipeline: marks Won, creates client, starts project & assigns 3 onboarding tasks.', args: ['lead_name', 'project_name', 'project_value', 'service_type'] },
-      { name: 'get_stalled_leads_warning', desc: 'Detects deals inactive for > 5 days and generates tailored re-engagement prompts.', args: ['days_inactive'] },
-      { name: 'qualify_lead', desc: 'Automated deal qualification scorer (Tier A/B/C) based on budget, urgency & scope.', args: ['budget', 'urgency', 'requirement_summary'] }
-    ]
-  },
-  {
-    module: 'Security, Partners & Legal',
-    badge: 'Operations',
-    tools: [
-      { name: 'query_vault_credentials', desc: 'Securely look up client staging URLs & platform credentials with automatic audit logging.', args: ['platform_or_client', 'requester_name'] },
-      { name: 'store_vault_credential', desc: 'Securely store encrypted credentials or API keys in the vault.', args: ['platform_name', 'username', 'password', 'environment'] },
-      { name: 'calculate_partner_commissions', desc: 'Track affiliate referral revenue, 10% commission calculations, and pending payouts.', args: ['partner_code', 'partner_name'] },
-      { name: 'register_partner', desc: 'Onboard and register a new affiliate partner with referral code & commission rate.', args: ['name', 'email', 'referral_code', 'commission_rate'] },
+      { name: 'calculate_partner_commissions', desc: 'Track affiliate referral revenue, tier commission calculations, and pending payouts.', args: ['partner_code', 'partner_name'] },
       { name: 'create_partner_referral', desc: 'Log a client or deal referral under an affiliate partner with commission attribution.', args: ['partner_name', 'client_name', 'deal_value', 'deal_status'] },
-      { name: 'record_partner_payout', desc: 'Record a completed commission payout to an affiliate partner with transaction ref.', args: ['partner_code', 'amount', 'transaction_ref'] },
-      { name: 'draft_communication', desc: '1-Click WhatsApp & Email follow-up copy generator with instant wa.me direct links.', args: ['recipient_name', 'phone', 'purpose', 'channel'] },
-      { name: 'generate_legal_contract', desc: 'Generate standardized Mutual NDAs, MSAs, and Statements of Work in clean Markdown.', args: ['party_name', 'contract_type', 'commercial_terms'] },
-      { name: 'list_agreements', desc: 'List contracts, NDAs, and agreements by client or status.', args: ['client_name', 'agreement_type', 'status'] }
+      { name: 'record_partner_payout', desc: 'Record a commission payout with 5% TDS Sec 194H withholding & voucher number.', args: ['partner_code', 'amount', 'transaction_ref'] },
+      { name: 'list_partner_eod_reports', desc: 'List daily partner EOD reports submitted through the Partner Portal.', args: ['partner_name', 'reviewed', 'limit'] },
+      { name: 'list_demo_requests', desc: 'List partner-submitted product demo requests in the Demo Queue.', args: ['status', 'partner_name', 'limit'] },
+      { name: 'list_agreements', desc: 'List contracts, NDAs, MSAs, and agreements by client or status.', args: ['client_id', 'agreement_type', 'status'] }
     ]
   },
   {
     module: 'Issues & Quality Assurance',
     badge: 'Support',
     tools: [
-      { name: 'create_issue', desc: 'Report and log client bugs, UI revisions, or feature requests with auto ticket numbers.', args: ['title', 'description', 'project_name', 'priority'] },
+      { name: 'create_issue', desc: 'Log internal QA bugs, UI revisions, or change requests with auto ticket numbers.', args: ['title', 'description', 'project_name', 'priority'] },
       { name: 'list_issues', desc: 'List QA issues and bug tickets filtered by status, priority, or project.', args: ['status', 'priority', 'project_name'] },
       { name: 'resolve_issue', desc: 'Mark issue resolved or closed with technical resolution notes.', args: ['ticket_number', 'resolution_notes', 'status'] }
     ]
   },
   {
-    module: 'Expenses & Business Costs',
-    badge: 'Finance',
-    tools: [
-      { name: 'record_expense', desc: 'Record operational expense, SaaS tool, or cloud cost with vendor details.', args: ['amount', 'description', 'category', 'vendor'] },
-      { name: 'list_expenses', desc: 'List expenses and calculate total cost totals by category.', args: ['category'] }
-    ]
-  },
-  {
-    module: 'Documents & Asset Vault',
-    badge: 'Assets',
-    tools: [
-      { name: 'add_document_link', desc: 'Save a specification, contract, design link, or deliverable asset to CRM Documents Vault.', args: ['title', 'file_url', 'doc_type', 'client_name'] },
-      { name: 'list_documents', desc: 'Search documents, contracts, and uploaded asset links in CRM.', args: ['doc_type'] }
-    ]
-  },
-  {
-    module: 'Team Workload & Broadcast',
-    badge: 'Collaboration',
-    tools: [
-      { name: 'send_notification', desc: 'Broadcast an announcement or alert to team member dashboards in AGX CRM.', args: ['title', 'message', 'notification_type'] },
-      { name: 'get_team_workload', desc: 'Check team capacity, active task counts, and workload distribution across all members.', args: ['none'] }
-    ]
-  },
-  {
-    module: 'Audit & Compliance',
+    module: 'Documents, Vault, Settings & Governance',
     badge: 'Governance',
     tools: [
+      { name: 'list_documents', desc: 'Search documents, contracts, and uploaded asset links in CRM.', args: ['doc_type', 'client_id', 'project_id'] },
+      { name: 'add_document_link', desc: 'Save a verified specification, design, or deliverable link into Documents Vault.', args: ['title', 'file_url', 'doc_type', 'client_name'] },
+      { name: 'query_vault_credentials', desc: 'Inspect credential vault metadata, environments, and rotation reminders (secrets remain masked).', args: ['platform_or_client', 'environment'] },
+      { name: 'get_company_settings', desc: 'Read organization profile, GSTIN, default tax/FX rates, and remittance config.', args: ['none'] },
+      { name: 'list_trash', desc: 'List soft-deleted CRM records currently recoverable from Trash & Recycle Bin.', args: ['module', 'limit'] },
       { name: 'get_audit_logs', desc: 'Query system security audit logs, data mutations, and change history.', args: ['user_name', 'action_type', 'entity_type', 'limit'] }
     ]
   }
 ];
+
+const TOTAL_REGISTERED_MCP_TOOLS = MCP_TOOLS_CATALOG.reduce((sum, cat) => sum + cat.tools.length, 0);
+
+const CONNECTED_ACCOUNTS: ConnectedAccount[] = [
+  {
+    id: 'claude',
+    name: 'Claude Desktop',
+    provider: 'Anthropic',
+    type: 'Local Desktop Subprocess',
+    status: 'Ready',
+    transport: 'stdio pipe',
+    portOrPath: 'mcp-server/dist/index.js',
+    authMethod: 'Direct Stdio IPC',
+    activeToolsCount: TOTAL_REGISTERED_MCP_TOOLS,
+    iconBg: 'bg-amber-50 text-amber-600 border-amber-200',
+    iconColor: '#D97706',
+    description: 'Subprocess communication via stdio JSON-RPC. Look for the hammer icon to manage leads, tasks, and financials directly in chat.',
+    capabilities: ['Full CRUD Access', 'Instant MySQL Sync', 'Lead & Deal Pipeline', 'Financial Analytics']
+  },
+  {
+    id: 'antigravity',
+    name: 'Google Antigravity IDE',
+    provider: 'Google DeepMind',
+    type: 'Built-in Agent Tooling',
+    status: 'Active',
+    transport: 'Stdio Process',
+    portOrPath: '~/.gemini/config/mcp_config.json',
+    authMethod: 'Local Stdio',
+    activeToolsCount: TOTAL_REGISTERED_MCP_TOOLS,
+    iconBg: 'bg-cyan-50 text-cyan-600 border-cyan-200',
+    iconColor: '#0891B2',
+    description: 'Native agent integration inside Antigravity. The AI pair programmer uses AGX CRM tools to query sprints, tasks, and client specs.',
+    capabilities: ['Autonomous Agent Tools', 'Project Milestone Status', 'DB Schema Insights', 'Live Task Management']
+  },
+  {
+    id: 'cursor',
+    name: 'Cursor IDE',
+    provider: 'Anysphere',
+    type: 'Code Editor Feature',
+    status: 'Ready',
+    transport: 'MCP JSON-RPC 2.0',
+    portOrPath: '.cursor/mcp.json',
+    authMethod: 'Local Process',
+    activeToolsCount: TOTAL_REGISTERED_MCP_TOOLS,
+    iconBg: 'bg-blue-50 text-blue-600 border-blue-200',
+    iconColor: '#2563EB',
+    description: 'Integrated directly into Cursor editor settings. Query bugs, tasks, and client requirements in inline agent chat.',
+    capabilities: ['Task & Bug Lookup', 'Project Milestone Status', 'Sprint Auditing', 'Inline Editor Calls']
+  },
+  {
+    id: 'chatgpt',
+    name: 'ChatGPT Assistant',
+    provider: 'OpenAI (Mobile & Web)',
+    type: 'Cloud / Hosted REST Bridge',
+    status: 'Ready',
+    transport: 'HTTP REST / OpenAPI 3.0',
+    portOrPath: 'YOUR_DOMAIN/api/tools/:name',
+    authMethod: 'Bearer Token (Encrypted)',
+    activeToolsCount: TOTAL_REGISTERED_MCP_TOOLS,
+    iconBg: 'bg-emerald-50 text-emerald-600 border-emerald-200',
+    iconColor: '#059669',
+    description: 'Exposed via authenticated OpenAPI 3.0 endpoint (/api/tools/* & /mcp). Allows remote AI clients to manage leads and tasks securely with Bearer token auth.',
+    capabilities: ['24/7 Cloud Available', 'Mobile Voice Dictation', 'Task & Lead CRUD', 'No Laptop Needed']
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini & Automations',
+    provider: 'Google DeepMind',
+    type: 'REST API / Webhook Bridge',
+    status: 'Configured',
+    transport: 'Function Declarations / POST',
+    portOrPath: 'POST /api/tools/:name',
+    authMethod: 'Bearer Token Header',
+    activeToolsCount: TOTAL_REGISTERED_MCP_TOOLS,
+    iconBg: 'bg-purple-50 text-purple-600 border-purple-200',
+    iconColor: '#7C3AED',
+    description: 'Exposes standard REST endpoints callable from Google AI Studio, custom Python scripts, n8n, or Zapier automations.',
+    capabilities: ['Automated Reporting', 'n8n & Zapier Triggers', 'Scheduled Batch Sync', 'Webhook Dispatch']
+  }
+];
+
+const AI_ACTOR_PATTERN = /AI Assistant|Cloud AI|MCP|Claude|ChatGPT|OpenAI|Cursor|Gemini|Antigravity/i;
+
+const mapAuditToAiLogs = (auditLogs: any[] = []): AiActivityLog[] => {
+  return auditLogs
+    .filter((log) => AI_ACTOR_PATTERN.test(String(log.userName || log.user_name || '')))
+    .slice(0, 6)
+    .map((log) => ({
+      id: log.id || `audit-${Math.random().toString(36).slice(2)}`,
+      timestamp: log.createdAt ? new Date(log.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent',
+      aiPlatform: (/claude/i.test(String(log.userName || '')) ? 'Claude Desktop'
+        : /chatgpt|openai/i.test(String(log.userName || '')) ? 'ChatGPT'
+        : /cursor/i.test(String(log.userName || '')) ? 'Cursor'
+        : /gemini/i.test(String(log.userName || '')) ? 'Gemini'
+        : 'Antigravity') as AiActivityLog['aiPlatform'],
+      toolUsed: String(log.action || log.actionType || 'mutation').toLowerCase().replace(/\s+/g, '_'),
+      summary: String(log.details || log.description || `${log.entityType || 'CRM'} update by ${log.userName || 'AI Assistant'}`),
+      status: 'Success' as const,
+    }));
+};
 
 export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store }) => {
   const { leads, clients, projects, tasks, isMySQLConnected } = store;
@@ -293,10 +260,23 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
   const [activeGuideTab, setActiveGuideTab] = useState<GuideTab>('claude');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isTestingPing, setIsTestingPing] = useState(false);
-  const [pingLatency, setPingLatency] = useState<number | null>(24);
-  const [aiLogs, setAiLogs] = useState<AiActivityLog[]>(INITIAL_AI_LOGS);
+  const [pingLatency, setPingLatency] = useState<number | null>(null);
+  const [pingOverrideLogs, setPingOverrideLogs] = useState<AiActivityLog[]>([]);
+  const aiLogs = useMemo(() => {
+    const liveLogs = mapAuditToAiLogs(store.auditLogs);
+    return [...pingOverrideLogs, ...liveLogs].slice(0, 6);
+  }, [pingOverrideLogs, store.auditLogs]);
   const [toolSearch, setToolSearch] = useState('');
   const [activeModuleFilter, setActiveModuleFilter] = useState<string>('All');
+
+  const totalToolsCount = useMemo(
+    () => MCP_TOOLS_CATALOG.reduce((sum, cat) => sum + cat.tools.length, 0),
+    []
+  );
+  const moduleFilterOptions = useMemo(
+    () => ['All', ...MCP_TOOLS_CATALOG.map((cat) => cat.module)],
+    []
+  );
 
   // Copy helper with feedback
   const handleCopy = (text: string, key: string) => {
@@ -308,27 +288,50 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
     }, 2500);
   };
 
-  // Test Ping handler
+  // Test Connection handler (checks live API health + CRM stats endpoint)
   const handleTestPing = async () => {
     setIsTestingPing(true);
     const start = performance.now();
     try {
-      await store.refreshFromCloud();
-      const latency = Math.round(performance.now() - start);
-      setPingLatency(latency > 0 ? latency : 18);
-      toast.success('MCP Bridge Healthy', `MySQL & MCP server responded in ${latency || 18}ms.`);
+      const [healthRes, statsRes] = await Promise.all([
+        apiClient.get<any>('/health'),
+        apiClient.get<any>('/crm/stats')
+      ]);
+      const latency = Math.max(1, Math.round(performance.now() - start));
+      const healthPayload = (healthRes as any)?.data ?? healthRes;
+      const isHealthy = Boolean(
+        healthPayload?.status === 'healthy' ||
+        healthPayload?.database?.connected ||
+        (healthRes as any)?.success
+      );
+      if (!isHealthy) {
+        throw new Error((healthRes as any)?.error || 'Backend health check returned failure');
+      }
+      setPingLatency(latency);
+      toast.success('API & Database Healthy', `Health & CRM stats responded in ${latency}ms.`);
 
+      const totalCount = statsRes?.data?.totalRecords ?? statsRes?.data?.leads ?? 'verified';
+      const dbLabel = healthPayload?.database?.connected ? `MySQL Connected (${healthPayload?.database?.mode || 'MySQL'})` : 'DB Unreachable';
       const newLog: AiActivityLog = {
         id: `log-${Date.now()}`,
         timestamp: 'Just now',
-        aiPlatform: 'Claude Desktop',
-        toolUsed: 'search_leads',
-        summary: `Admin latency verification (200 OK • ${latency || 18}ms roundtrip)`,
+        aiPlatform: 'Antigravity',
+        toolUsed: 'health_and_stats_check',
+        summary: `Verified /api/health & /api/crm/stats (${latency}ms • ${dbLabel} • records: ${totalCount})`,
         status: 'Success'
       };
-      setAiLogs(prev => [newLog, ...prev.slice(0, 5)]);
+      setPingOverrideLogs(prev => [newLog, ...prev.slice(0, 3)]);
     } catch (err: any) {
-      toast.error('Ping Failed', err?.message || 'Could not reach MySQL database.');
+      const failLog: AiActivityLog = {
+        id: `log-${Date.now()}`,
+        timestamp: 'Just now',
+        aiPlatform: 'Antigravity',
+        toolUsed: 'health_and_stats_check',
+        summary: `Connection check failed: ${err?.message || 'Server unreachable'}`,
+        status: 'Failed'
+      };
+      setPingOverrideLogs(prev => [failLog, ...prev.slice(0, 3)]);
+      toast.error('Connection Check Failed', err?.message || 'Could not reach backend API server.');
     } finally {
       setIsTestingPing(false);
     }
@@ -358,7 +361,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
     "agx-crm": {
       "command": "node",
       "args": [
-        "c:/Users/Abhinav/Documents/Antigravity Files/agx_website/mcp-server/dist/index.js"
+        "<PROJECT_ROOT>/mcp-server/dist/index.js"
       ],
       "env": {
         "API_BASE_URL": "http://localhost:3000/api",
@@ -373,7 +376,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
     "agx-crm": {
       "command": "node",
       "args": [
-        "c:/Users/Abhinav/Documents/Antigravity Files/agx_website/mcp-server/dist/index.js"
+        "<PROJECT_ROOT>/mcp-server/dist/index.js"
       ]
     }
   }
@@ -384,7 +387,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
     "agx-crm": {
       "command": "node",
       "args": [
-        "c:/Users/Abhinav/Documents/Antigravity Files/agx_website/mcp-server/dist/index.js"
+        "<PROJECT_ROOT>/mcp-server/dist/index.js"
       ]
     }
   }
@@ -437,9 +440,10 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                 </span>
               </div>
               <button
+                type="button"
                 onClick={handleTestPing}
                 disabled={isTestingPing}
-                className="px-4 py-2 rounded-xl bg-black hover:bg-neutral-800 active:scale-95 text-[#CCFF00] font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-black hover:bg-neutral-800 active:scale-95 text-[#CCFF00] font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
               >
                 {isTestingPing ? (
                   <ThinkingOrb state="working" size={20} theme="dark" aria-label="Testing MCP bridge..." />
@@ -453,12 +457,12 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
         </div>
 
         {/* High-Contrast KPIs Bar */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
           <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
             <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider block">Available Tools</span>
             <div className="flex items-baseline gap-1 mt-1">
-              <span className="text-2xl font-black text-gray-900 tabular-nums">18</span>
-              <span className="text-xs font-bold text-emerald-600">Active</span>
+              <span className="text-2xl font-black text-gray-900 tabular-nums">{totalToolsCount}</span>
+              <span className="text-xs font-bold text-emerald-600">Across {MCP_TOOLS_CATALOG.length} Modules</span>
             </div>
             <span className="text-[11px] text-gray-500 block mt-0.5">Leads, Tasks, Finance & Calendar</span>
           </div>
@@ -466,16 +470,16 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
           <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
             <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider block">Connected AI Channels</span>
             <div className="flex items-baseline gap-1 mt-1">
-              <span className="text-2xl font-black text-gray-900 tabular-nums">4</span>
+              <span className="text-2xl font-black text-gray-900 tabular-nums">{CONNECTED_ACCOUNTS.length}</span>
               <span className="text-xs font-bold text-indigo-600">Supported</span>
             </div>
-            <span className="text-[11px] text-gray-500 block mt-0.5">Claude, ChatGPT, Cursor, Gemini</span>
+            <span className="text-[11px] text-gray-500 block mt-0.5">Claude, Antigravity, Cursor, ChatGPT, Gemini</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
             <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider block">HTTP Bridge Port</span>
             <div className="flex items-baseline gap-1 mt-1">
-              <span className="text-2xl font-black text-gray-900 font-mono">3001</span>
+              <span className="text-2xl font-black text-gray-900 font-mono">3333</span>
               <span className="text-xs font-bold text-gray-400">/tcp</span>
             </div>
             <span className="text-[11px] text-gray-500 block mt-0.5">REST API & OpenAPI 3.0 Ready</span>
@@ -544,7 +548,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
               <span className="text-xs font-black uppercase tracking-wider">2. The Cable (MCP Server)</span>
             </div>
             <p className="text-xs text-neutral-400 leading-relaxed">
-              Like a universal USB cable. A small helper script that gives the AI "hands" to perform real database operations.
+              Like a universal USB cable. A small helper script (<code className="text-white break-all">mcp-server/dist/index.js</code>) that gives the AI "hands" to perform real database operations.
             </p>
             <span className="absolute top-3 right-3 text-[10px] font-mono font-extrabold text-black bg-[#CCFF00] px-2 py-0.5 rounded-full">
               Bridge
@@ -572,6 +576,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
           </div>
 
           <button
+            type="button"
             onClick={() => handleCopy('MCP_SETUP_GUIDE_FOR_BEGINNERS.md', 'offline-guide-name')}
             className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-mono text-[11px] font-bold flex items-center gap-1.5 transition-colors self-start sm:self-auto cursor-pointer shrink-0"
           >
@@ -595,7 +600,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
           </div>
           <span className="text-xs font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full self-start sm:self-auto flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            5 Adapters Configured
+            {CONNECTED_ACCOUNTS.length} Adapters Configured
           </span>
         </div>
 
@@ -661,19 +666,20 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
               </div>
 
               {/* Card Footer */}
-              <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1.5 text-gray-500 font-mono text-[11px]">
-                  <Key size={13} className="text-gray-400" />
-                  <span className="truncate max-w-[140px]">{acc.portOrPath}</span>
+              <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 text-gray-500 font-mono text-[11px] min-w-0">
+                  <Key size={13} className="text-gray-400 shrink-0" />
+                  <span className="truncate min-w-0">{acc.portOrPath}</span>
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveGuideTab(acc.id);
                     const el = document.getElementById('setup-guide-anchor');
                     if (el) el.scrollIntoView({ behavior: 'smooth' });
                   }}
-                  className="font-bold text-xs text-black group-hover:text-indigo-600 flex items-center gap-1 cursor-pointer transition-colors"
+                  className="font-bold text-xs text-black group-hover:text-indigo-600 flex items-center gap-1 cursor-pointer transition-colors shrink-0"
                 >
                   <span>View Setup Guide</span>
                   <ArrowRight size={13} className="transition-transform group-hover:translate-x-0.5" />
@@ -695,7 +701,11 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
         </div>
 
         <div className="divide-y divide-gray-100 border border-gray-100 rounded-2xl overflow-hidden bg-gray-50/50">
-          {aiLogs.map((log) => {
+          {aiLogs.length === 0 ? (
+            <div className="p-6 text-center text-xs text-gray-500">
+              No recent CRM telemetry events logged yet. Click <strong>Test Connection</strong> above or perform a CRM mutation to stream live events.
+            </div>
+          ) : aiLogs.map((log) => {
             const avatarType = log.aiPlatform === 'Claude Desktop' ? 'mech'
               : log.aiPlatform === 'Antigravity' ? 'droid'
               : log.aiPlatform === 'ChatGPT' ? 'star'
@@ -755,7 +765,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
         </div>
 
         {/* Clean Segmented Tab Switcher (5 AI Platforms) */}
-        <div className="flex items-center gap-2 bg-gray-100 p-1.5 rounded-2xl overflow-x-auto w-full">
+        <div role="tablist" aria-label="AI assistant setup guides" className="flex items-center gap-2 bg-gray-100 p-1.5 rounded-2xl overflow-x-auto scrollbar-none w-full">
           {[
             { id: 'claude', name: 'Claude Desktop', icon: Bot },
             { id: 'antigravity', name: 'Google Antigravity IDE', icon: Terminal },
@@ -767,6 +777,9 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             const isActive = activeGuideTab === tab.id;
             return (
               <button
+                type="button"
+                role="tab"
+                aria-selected={isActive}
                 key={tab.id}
                 onClick={() => setActiveGuideTab(tab.id as GuideTab)}
                 className={`py-2 px-3.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
@@ -784,7 +797,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
         {/* Tab 1: Claude Desktop */}
         {activeGuideTab === 'claude' && (
-          <div className="space-y-5 animate-in fade-in duration-200">
+          <div className="space-y-5">
             <div className="p-4 bg-amber-50/90 border border-amber-200 rounded-2xl text-xs text-amber-950 leading-relaxed flex items-start gap-3">
               <Bot className="text-amber-600 shrink-0 mt-0.5" size={18} />
               <div>
@@ -811,9 +824,11 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                     Press <kbd className="px-1.5 py-0.5 bg-white border border-gray-300 rounded text-[10px] font-bold">Win + R</kbd>, paste this and press Enter:
                   </p>
                   <div className="flex items-center justify-between gap-2 bg-white p-2 rounded-xl border border-gray-200 font-mono text-[11px] text-gray-800">
-                    <span className="truncate">%APPDATA%\Claude</span>
+                    <span className="truncate min-w-0">%APPDATA%\Claude</span>
                     <button
+                      type="button"
                       onClick={() => handleCopy('%APPDATA%\\Claude', 'win-run-path')}
+                      aria-label="Copy Windows configuration path"
                       className="text-gray-500 hover:text-black cursor-pointer p-1 rounded hover:bg-gray-100 shrink-0"
                       title="Copy Windows Run command"
                     >
@@ -836,9 +851,11 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                     In Finder, press <kbd className="px-1.5 py-0.5 bg-white border border-gray-300 rounded text-[10px] font-bold">Cmd + Shift + G</kbd>, paste this:
                   </p>
                   <div className="flex items-center justify-between gap-2 bg-white p-2 rounded-xl border border-gray-200 font-mono text-[11px] text-gray-800">
-                    <span className="truncate">~/Library/Application Support/Claude</span>
+                    <span className="truncate min-w-0">~/Library/Application Support/Claude</span>
                     <button
+                      type="button"
                       onClick={() => handleCopy('~/Library/Application Support/Claude', 'mac-path')}
+                      aria-label="Copy macOS configuration path"
                       className="text-gray-500 hover:text-black cursor-pointer p-1 rounded hover:bg-gray-100 shrink-0"
                       title="Copy Mac path"
                     >
@@ -854,12 +871,13 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
             {/* Step 2: Code Window */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black">2</span>
+                  <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black shrink-0">2</span>
                   <span>Paste this exact snippet into your file</span>
                 </h4>
                 <button
+                  type="button"
                   onClick={() => handleCopy(claudeDesktopConfig, 'claude-json')}
                   className="px-3 py-1.5 rounded-xl bg-black text-[#CCFF00] hover:bg-neutral-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all"
                 >
@@ -892,7 +910,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                   Step 3: Completely quit and reopen Claude Desktop
                 </strong>
                 <span>
-                  Make sure Claude is closed from your taskbar or system tray (next to the clock). When you re-open Claude, look at the bottom right corner of the chat box: a 🔨 <strong>Hammer icon</strong> will appear with all 18 CRM tools ready!
+                  Make sure Claude is closed from your taskbar or system tray (next to the clock). When you re-open Claude, look at the bottom right corner of the chat box: a 🔨 <strong>Hammer icon</strong> will appear with all {totalToolsCount} CRM tools ready!
                 </span>
               </div>
             </div>
@@ -900,7 +918,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             {/* Step 4: Real Prompts */}
             <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-3">
               <h4 className="text-xs font-black text-gray-900 flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black">4</span>
+                <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black shrink-0">4</span>
                 <span>Ready-to-Use Natural Language Prompts (Click to Copy):</span>
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -911,6 +929,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                   'Give me a financial summary: how much revenue was collected and what invoices are overdue?'
                 ].map((prompt, pIdx) => (
                   <button
+                    type="button"
                     key={pIdx}
                     onClick={() => handleCopy(prompt, `prompt-${pIdx}`)}
                     className="p-3 bg-white hover:bg-gray-100 rounded-xl border border-gray-200 text-left text-gray-800 font-mono text-[11px] transition-colors cursor-pointer group flex items-start justify-between gap-2"
@@ -928,7 +947,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
         {/* Tab 2: Antigravity IDE */}
         {activeGuideTab === 'antigravity' && (
-          <div className="space-y-5 animate-in fade-in duration-200">
+          <div className="space-y-5">
             <div className="p-4 bg-cyan-50 border border-cyan-200 rounded-2xl text-xs text-cyan-950 leading-relaxed flex items-start gap-3">
               <Terminal className="text-cyan-700 shrink-0 mt-0.5" size={18} />
               <div>
@@ -940,33 +959,34 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             {/* Method A: UI Steps */}
             <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-3 text-xs">
               <h4 className="text-xs font-black text-gray-900 flex items-center gap-1.5 uppercase tracking-wider">
-                <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black">1</span>
+                <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black shrink-0">1</span>
                 <span>Option A: Add via Antigravity Settings UI (Click-by-Click)</span>
               </h4>
               <ol className="list-decimal list-inside space-y-1.5 text-gray-700 leading-relaxed">
                 <li>In the top right or sidebar menu, click <strong>Additional Options (...) &gt; MCP Servers</strong>.</li>
                 <li>Click <strong>+ Add New MCP Server</strong>.</li>
                 <li>Choose <strong>Stdio (Local Command)</strong>:
-                  <div className="mt-2 ml-4 p-3 bg-white rounded-xl border border-gray-200 font-mono text-[11px] space-y-1">
+                  <div className="mt-2 sm:ml-4 p-3 bg-white rounded-xl border border-gray-200 font-mono text-[11px] space-y-1 min-w-0">
                     <div><strong>Server Name:</strong> <code className="text-indigo-600">agx-crm</code></div>
                     <div><strong>Command:</strong> <code className="text-indigo-600">node</code></div>
-                    <div><strong>Arguments:</strong> <code className="text-indigo-600">c:/Users/Abhinav/Documents/Antigravity Files/agx_website/mcp-server/dist/index.js</code></div>
+                    <div className="min-w-0 break-all"><strong>Arguments:</strong> <code className="text-indigo-600 break-all">&lt;PROJECT_ROOT&gt;/mcp-server/dist/index.js</code></div>
                   </div>
                 </li>
-                <li>Click <strong>Save</strong>. The agent automatically discovers all 18 tools!</li>
+                <li>Click <strong>Save</strong>. The agent automatically discovers all {totalToolsCount} tools!</li>
               </ol>
             </div>
 
             {/* Method B: Global Config File */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black">2</span>
-                  <span>Option B: Add to Global Config File (<code>~/.gemini/config/mcp_config.json</code>)</span>
+                  <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black shrink-0">2</span>
+                  <span className="min-w-0 break-all">Option B: Add to Global Config File (<code>~/.gemini/config/mcp_config.json</code>)</span>
                 </h4>
                 <button
+                  type="button"
                   onClick={() => handleCopy(antigravityMcpConfig, 'antigravity-json')}
-                  className="px-3 py-1.5 rounded-xl bg-black text-[#CCFF00] hover:bg-neutral-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all"
+                  className="px-3 py-1.5 rounded-xl bg-black text-[#CCFF00] hover:bg-neutral-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all shrink-0"
                 >
                   {copiedKey === 'antigravity-json' ? <Check size={14} className="text-[#CCFF00]" /> : <Copy size={14} />}
                   <span>{copiedKey === 'antigravity-json' ? 'Copied!' : 'Copy Config'}</span>
@@ -988,7 +1008,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
         {/* Tab 3: Cursor IDE */}
         {activeGuideTab === 'cursor' && (
-          <div className="space-y-4 animate-in fade-in duration-200">
+          <div className="space-y-4">
             <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl text-xs text-blue-950 leading-relaxed flex items-start gap-3">
               <Code2 className="text-blue-600 shrink-0 mt-0.5" size={18} />
               <div>
@@ -999,17 +1019,17 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
             <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-2.5 text-xs">
               <h4 className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black">1</span>
+                <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black shrink-0">1</span>
                 <span>Visual Setup via Cursor Settings</span>
               </h4>
               <ol className="list-decimal list-inside space-y-1.5 text-gray-700 leading-relaxed">
                 <li>Click the <strong>Gear icon ⚙️</strong> in Cursor top-right to open Settings.</li>
                 <li>In the left sidebar, click <strong>Features &gt; MCP Servers</strong>.</li>
                 <li>Click <strong>+ Add New MCP Server</strong>:
-                  <ul className="list-disc list-inside mt-1 ml-4 space-y-1 text-gray-600 font-mono text-[11px]">
+                  <ul className="list-disc list-inside mt-1 sm:ml-4 space-y-1 text-gray-600 font-mono text-[11px] min-w-0">
                     <li><strong>Name:</strong> agx-crm</li>
                     <li><strong>Type:</strong> command</li>
-                    <li><strong>Command:</strong> node "c:/Users/Abhinav/Documents/Antigravity Files/agx_website/mcp-server/dist/index.js"</li>
+                    <li className="min-w-0 break-all"><strong>Command:</strong> node &quot;&lt;PROJECT_ROOT&gt;/mcp-server/dist/index.js&quot;</li>
                   </ul>
                 </li>
                 <li>A green dot will appear indicating the server is <strong>Connected</strong>!</li>
@@ -1017,12 +1037,13 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black">2</span>
+                  <span className="w-5 h-5 rounded-full bg-black text-[#CCFF00] flex items-center justify-center text-[10px] font-black shrink-0">2</span>
                   <span>Alternative: Project <code>.cursor/mcp.json</code> file</span>
                 </h4>
                 <button
+                  type="button"
                   onClick={() => handleCopy(cursorMcpConfig, 'cursor-json')}
                   className="px-3 py-1.5 rounded-xl bg-black text-[#CCFF00] hover:bg-neutral-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all"
                 >
@@ -1046,7 +1067,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
         {/* Tab 4: ChatGPT */}
         {activeGuideTab === 'chatgpt' && (
-          <div className="space-y-5 animate-in fade-in duration-200">
+          <div className="space-y-5">
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-950 leading-relaxed flex items-start gap-3">
               <Smartphone className="text-emerald-600 shrink-0 mt-0.5" size={18} />
               <div>
@@ -1057,18 +1078,20 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-2.5">
+              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-2.5 min-w-0">
                 <span className="font-black text-gray-900 block text-xs uppercase tracking-wider">
                   Step 1: Your Live Netlify OpenAPI Schema
                 </span>
                 <p className="text-gray-600 leading-relaxed">
                   Your OpenAPI schema is live and public at your Netlify domain. Copy this URL:
                 </p>
-                <div className="flex items-center justify-between bg-white p-2.5 rounded-xl border border-gray-200 font-mono text-[11px] text-gray-900 shadow-2xs">
-                  <span className="truncate">https://agxperience.netlify.app/openapi.json</span>
+                <div className="flex items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-gray-200 font-mono text-[11px] text-gray-900 shadow-2xs min-w-0">
+                  <span className="truncate min-w-0">https://agxperience.netlify.app/openapi.json</span>
                   <button
+                    type="button"
                     onClick={() => handleCopy('https://agxperience.netlify.app/openapi.json', 'netlify-openapi')}
-                    className="text-gray-500 hover:text-black cursor-pointer p-1 rounded hover:bg-gray-100"
+                    aria-label="Copy OpenAPI schema URL"
+                    className="text-gray-500 hover:text-black cursor-pointer p-1 rounded hover:bg-gray-100 shrink-0"
                     title="Copy URL"
                   >
                     {copiedKey === 'netlify-openapi' ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
@@ -1080,7 +1103,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                 </div>
               </div>
 
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-3">
+              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-3 min-w-0">
                 <span className="font-black text-gray-900 block text-xs uppercase tracking-wider">
                   Step 2: Connect into Custom GPT (2 Easy Options)
                 </span>
@@ -1092,7 +1115,8 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                     </span>
                     <p className="text-[11px] leading-relaxed">
                       1. In ChatGPT Actions, click <strong>Import from URL</strong> & paste schema URL.<br />
-                      2. Under <strong>Authentication</strong>, select <strong>None</strong>.<br />
+                      2. Under <strong>Authentication</strong>, select <strong>API Key</strong>.<br />
+                  3. Auth Type: <strong>Bearer</strong> &bull; API Key: Your <code>API_AUTH_TOKEN</code>.<br />
                       3. Ready! No API key needed, zero 403 errors, works instantly.
                     </p>
                   </div>
@@ -1104,25 +1128,19 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                     <p className="text-[11px] leading-relaxed">
                       1. In ChatGPT Actions &gt; <strong>Authentication</strong>, select <strong>API Key</strong>.<br />
                       2. Auth Type: choose <strong>Bearer</strong>.<br />
-                      3. API Key: paste <code className="bg-white px-1.5 py-0.5 rounded font-mono font-bold text-blue-700">agx_secret_token_12345</code> and click Save.
+                      3. API Key: paste your configured <code className="bg-white px-1.5 py-0.5 rounded font-mono font-bold text-blue-700">&lt;MCP_AUTH_TOKEN&gt;</code> from server environment settings and click Save.
                     </p>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
+                    type="button"
                     onClick={() => handleCopy('https://agxperience.netlify.app/openapi.json', 'btn-schema-url')}
                     className="px-3 py-1.5 rounded-xl bg-black text-[#CCFF00] hover:bg-neutral-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 transition-all"
                   >
                     {copiedKey === 'btn-schema-url' ? <Check size={14} className="text-[#CCFF00]" /> : <Copy size={14} />}
                     <span>{copiedKey === 'btn-schema-url' ? 'URL Copied!' : 'Copy Schema URL'}</span>
-                  </button>
-                  <button
-                    onClick={() => handleCopy('agx_secret_token_12345', 'btn-token')}
-                    className="px-3 py-1.5 rounded-xl bg-white border border-gray-300 text-gray-800 hover:bg-gray-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                  >
-                    {copiedKey === 'btn-token' ? <Check size={14} className="text-emerald-700" /> : <Copy size={14} />}
-                    <span>Copy Bearer Token</span>
                   </button>
                 </div>
 
@@ -1131,7 +1149,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                   <AlertCircle size={14} className="text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <strong>Seeing "403 Status Code - No API Key or Invalid Key"?</strong><br />
-                    This happens when ChatGPT has an empty API key in its session. Click <strong>Authentication</strong> above your Actions list, set it to <strong>None</strong> (or re-paste your token) and click <strong>Save</strong>!
+                    This happens when ChatGPT has an empty or outdated API key in its session. Click <strong>Authentication</strong> above your Actions list, select <strong>API Key &rarr; Bearer</strong>, re-paste your configured <code>API_AUTH_TOKEN</code>, and click <strong>Save</strong>!
                   </div>
                 </div>
               </div>
@@ -1163,7 +1181,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
         {/* Tab 5: Gemini */}
         {activeGuideTab === 'gemini' && (
-          <div className="space-y-4 animate-in fade-in duration-200 text-xs">
+          <div className="space-y-4 text-xs">
             <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-purple-950 leading-relaxed flex items-start gap-3">
               <Sparkles className="text-purple-600 shrink-0 mt-0.5" size={18} />
               <div>
@@ -1173,11 +1191,12 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="font-bold text-gray-900 block text-xs">Example: cURL / Python POST Request</span>
                 <button
-                  onClick={() => handleCopy(`curl -X POST http://localhost:3001/api/tools/create_lead \\
-  -H "Authorization: Bearer agx_secret_token_12345" \\
+                  type="button"
+                  onClick={() => handleCopy(`curl -X POST http://localhost:3333/api/tools/create_lead \\
+  -H "Authorization: Bearer <your-mcp-secret-token>" \\
   -H "Content-Type: application/json" \\
   -d '{"name": "Priya Sharma", "company": "Horizon Health", "estimated_deal_value": 250000, "priority": "High"}'`, 'curl-sample')}
                   className="px-2.5 py-1 rounded-lg bg-black text-white hover:bg-neutral-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
@@ -1189,8 +1208,8 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
               <div className="bg-[#0b0e14] rounded-2xl border border-gray-800 overflow-hidden shadow-lg">
                 <pre className="p-4 font-mono text-xs text-purple-400 overflow-x-auto leading-relaxed">
-{`curl -X POST http://localhost:3001/api/tools/create_lead \\
-  -H "Authorization: Bearer agx_secret_token_12345" \\
+{`curl -X POST http://localhost:3333/api/tools/create_lead \\
+  -H "Authorization: Bearer <your-mcp-secret-token>" \\
   -H "Content-Type: application/json" \\
   -d '{
     "name": "Priya Sharma",
@@ -1228,10 +1247,10 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             </p>
             <div className="space-y-1 font-mono text-[10px]">
               <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800">
-                ❌ "c:\Users\Abhinav\..."
+                ❌ "C:\workspace\agx_website\..."
               </div>
               <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
-                ✅ "c:/Users/Abhinav/..."
+                ✅ "C:/workspace/agx_website/..."
               </div>
             </div>
           </div>
@@ -1287,7 +1306,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
             <CheckCheck size={18} className="text-emerald-400 shrink-0" />
             <div>
               <strong className="block text-emerald-400">Rule 5: Verify the Server File Exists</strong>
-              <span className="text-neutral-300 text-[11px]">Ensure <code>mcp-server/dist/index.js</code> exists (already compiled for you!).</span>
+              <span className="text-neutral-300 text-[11px]">Ensure <code className="break-all">mcp-server/dist/index.js</code> exists (already compiled for you!).</span>
             </div>
           </div>
         </div>
@@ -1323,6 +1342,8 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
           ].map((item, idx) => (
             <div key={idx} className="p-4 bg-white hover:bg-gray-50/60 transition-colors">
               <button
+                type="button"
+                aria-expanded={openFaq === idx}
                 onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
                 className="w-full flex items-center justify-between text-left font-bold text-gray-900 cursor-pointer"
               >
@@ -1330,7 +1351,7 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
                   <span className="w-1.5 h-1.5 rounded-full bg-black shrink-0" />
                   <span>{item.q}</span>
                 </span>
-                <ChevronDown size={14} className={`text-gray-400 transition-transform ${openFaq === idx ? 'rotate-180 text-black' : ''}`} />
+                <ChevronDown size={14} className={`text-gray-400 transition-transform shrink-0 ${openFaq === idx ? 'rotate-180 text-black' : ''}`} />
               </button>
               {openFaq === idx && (
                 <p className="mt-2 text-gray-600 leading-relaxed pl-3.5 border-l-2 border-black/20 text-[11px] pt-1">
@@ -1342,16 +1363,16 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
         </div>
       </div>
 
-      {/* 5. Filterable MCP Tool Catalog (18 Tools) */}
+      {/* 5. Filterable MCP Tool Catalog */}
       <div className="bg-white border border-gray-200/90 rounded-3xl p-6 sm:p-8 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
           <div>
             <h3 className="text-base font-black text-gray-900 flex items-center gap-2">
               <Layers className="text-black" size={20} />
-              Registered MCP Tool Directory (18 Tools)
+              Registered MCP Tool Directory ({totalToolsCount} Tools)
             </h3>
             <p className="text-xs text-gray-500">
-              Interactive schema documentation of all CRM tools callable by AI assistants.
+              Interactive schema documentation of all CRM tools callable by AI assistants across {MCP_TOOLS_CATALOG.length} modules.
             </p>
           </div>
 
@@ -1368,14 +1389,15 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
         </div>
 
         {/* Module Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {['All', 'Leads & Pipeline', 'Clients & Accounts', 'Projects & Sprints', 'Tasks & Engineering', 'Finance & Invoices', 'Calendar & Deadlines'].map((mod) => (
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-1">
+          {moduleFilterOptions.map((mod) => (
             <button
+              type="button"
               key={mod}
               onClick={() => setActiveModuleFilter(mod)}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                 activeModuleFilter === mod
-                  ? 'bg-black text-white shadow-xs'
+                  ? 'bg-black text-white shadow-sm'
                   : 'bg-gray-100 text-gray-600 hover:text-black hover:bg-gray-200'
               }`}
             >
@@ -1386,50 +1408,66 @@ export const McpSettingsSection: React.FC<McpSettingsSectionProps> = ({ store })
 
         {/* Tools Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-          {filteredTools.map((cat, idx) => (
-            <div key={idx} className="border border-gray-200/90 rounded-2xl p-4 bg-gray-50/60 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-black" />
-                  {cat.module}
-                </span>
-                <span className="text-[10px] font-mono font-bold text-gray-500 bg-white px-2 py-0.5 rounded-md border border-gray-200">
-                  {cat.tools.length} Tools
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {cat.tools.map((t) => (
-                  <div
-                    key={t.name}
-                    className="p-3 bg-white rounded-xl border border-gray-200/80 hover:border-black/30 transition-all shadow-2xs space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-extrabold text-gray-950 bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
-                        {t.name}()
-                      </span>
-                      <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-bold">
-                        RPC Tool
-                      </span>
-                    </div>
-
-                    <p className="text-[11px] text-gray-600 leading-relaxed">
-                      {t.desc}
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-gray-100 text-[10px] font-mono">
-                      <span className="text-gray-400">Args:</span>
-                      {t.args.map((arg, aIdx) => (
-                        <span key={aIdx} className="bg-gray-100 text-gray-700 px-1.5 py-0.5 rounded">
-                          {arg}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+          {filteredTools.length === 0 ? (
+            <div className="col-span-full bg-gray-50 rounded-2xl p-10 text-center border border-dashed border-gray-200 text-xs text-gray-500 space-y-2">
+              <p>No MCP tools match your search query or selected module.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolSearch('');
+                  setActiveModuleFilter('All');
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-black text-[#CCFF00] font-bold text-xs cursor-pointer"
+              >
+                Show All {totalToolsCount} Tools
+              </button>
             </div>
-          ))}
+          ) : (
+            filteredTools.map((cat, idx) => (
+              <div key={idx} className="border border-gray-200/90 rounded-2xl p-4 bg-gray-50/60 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-black" />
+                    {cat.module}
+                  </span>
+                  <span className="text-[10px] font-mono font-bold text-gray-500 bg-white px-2 py-0.5 rounded-md border border-gray-200">
+                    {cat.tools.length} Tools
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {cat.tools.map((t) => (
+                    <div
+                      key={t.name}
+                      className="p-3 bg-white rounded-xl border border-gray-200/80 hover:border-black/30 transition-all shadow-2xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-extrabold text-gray-950 bg-gray-100 px-2 py-0.5 rounded border border-gray-200 break-all">
+                          {t.name}()
+                        </span>
+                        <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-bold shrink-0">
+                          RPC Tool
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-gray-600 leading-relaxed">
+                        {t.desc}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-gray-100 text-[10px] font-mono">
+                        <span className="text-gray-400">Args:</span>
+                        {t.args.map((arg, aIdx) => (
+                          <span key={aIdx} className="bg-gray-100 text-gray-700 px-1.5 py-0.5 rounded">
+                            {arg}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

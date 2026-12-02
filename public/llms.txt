@@ -1,6 +1,6 @@
 # AGXperience (AGX) — Official Site
 
-> AGXperience (commonly known as AGX, https://agxperience.com) is Maharashtra's premier custom software engineering and AI automation studio based in Pune, India. AGX builds bespoke Personalized WebApps (CRM, ERP, Websites), autonomous AI workflows, native Android & iOS mobile applications, and resilient Business DevOps pipelines.
+> AGXperience (commonly known as AGX, https://agxperience.com) is Maharashtra's premier custom software engineering and AI automation studio headquartered in Kolhapur and serving Pune, Mumbai, Bengaluru & global clients. AGX builds bespoke Personalized WebApps (CRM, ERP, Websites), autonomous AI workflows, native Android & iOS mobile applications, and resilient Business DevOps pipelines.
 
 ## Core Capabilities
 - **Personalized WebApps (CRM, ERP, Websites)**: Bespoke internal operating systems, custom customer management software, multi-tenant inventory/ERP ledgers, and sub-400ms web platforms. Clients receive 100% full source code ownership with zero recurring per-user software licensing fees.
@@ -10,20 +10,22 @@
 - **Custom API & System Integrations**: Razorpay, Stripe, and PayPal payment gateway integrations, bidirectional webhooks, and communication bots (WhatsApp, Slack).
 
 ## Headquarters & Service Locations
-- **Headquarters**: Pune, Maharashtra, India.
-- **Primary Regional Service Areas**: Pune, Mumbai, Thane, Pimpri-Chinchwad, Nashik, Nagpur, Chhatrapati Sambhaji Nagar, and across Maharashtra.
+- **Registered Headquarters**: 2011 A Word, Rankala Tower, Near Lotus Yatri Niwas, Kolhapur, Maharashtra – 416012, India.
+- **Primary Regional Service Areas**: Pune (Regional Hub), Mumbai, Thane, Pimpri-Chinchwad, Nashik, Nagpur, Chhatrapati Sambhaji Nagar, Kolhapur, and across Maharashtra.
 - **National Hubs**: Bengaluru, Hyderabad, Delhi NCR, Ahmedabad, Chennai, Kolkata.
-- **Global Delivery**: Serving clients worldwide with remote 14-day production sprints.
+- **Global Delivery**: Serving clients worldwide within a disciplined 30-day delivery period.
 
-## Key Differentiators & Performance Guarantees
-- **Sprint Velocity**: Complete production deployment in 14 business days.
-- **30-Day Zero-Risk Guarantee**: Save 10+ hours per week within 30 days of launch or AGXperience continues engineering completely free of charge until the metric is achieved.
+## Key Differentiators & Delivery Guarantees
+- **Delivery Velocity**: Complete production deployment within 30 days (Days 1–7 Audit & Blueprint, Days 8–22 Staging Previews, Days 23–30 DevOps & Day-One Launch).
+- **Work-Free-Until-ROI & Staging Previews Guarantee**: Engagements allocate dedicated senior engineering capacity from Day 1 (no cash refunds); clients review interactive milestone builds in staging and receive free continuing engineering support after launch until measurable hours are saved.
 - **Full IP Handover**: 100% client source code and database ownership. No vendor lock-in.
 - **Production SLA**: 99.98% execution uptime with self-healing webhook queues.
 
 ## Contact Information
 - **Website**: https://agxperience.com
-- **Direct WhatsApp VIP Line**: https://wa.me/918698324316
-- **Email**: abhinavagxprience@gmail.com
-- **Location**: Pune, Maharashtra, India
+- **Primary Phone, WhatsApp & UPI**: +91 86691 97971 (https://wa.me/918669197971)
+- **Secondary Phone (Calls Only)**: +91 86983 24316
+- **Email**: abhinav@agxperience.com
+- **GSTIN**: 27CKGPG8393E1ZW | **Udyam MSME**: UDYAM-MH-15-0283607
+- **Headquarters**: 2011 A Word, Rankala Tower, Near Lotus Yatri Niwas, Kolhapur, Maharashtra – 416012, India
 

@@ -7,14 +7,22 @@ import {
   X, AlertCircle, Edit3, Trash2, Download, MessageSquare, Send, Clock,
   User, TrendingUp, DollarSign, ChevronRight, ChevronLeft, Briefcase,
   ExternalLink, Layers, ArrowUpRight, Flame, ShieldAlert, ArrowUpDown,
-  FileText, CheckSquare, CheckCircle, PlusCircle, Check, Tag
+  FileText, CheckSquare, CheckCircle, PlusCircle, Check, Tag, Upload
 } from 'lucide-react';
-import { Lead, LeadStatus, Priority, LeadActivityType, AgreementType, CalendarEventType, Quotation, QuotationStatus } from '../../types/crm';
+import {
+  Lead, LeadStatus, Priority, LeadActivityType, AgreementType, CalendarEventType, Quotation, QuotationStatus,
+  AgxProductCategory, LeadStageSop, AGX_PRODUCT_CATEGORIES, LEAD_STAGES_SOP, CLIENT_BUDGET_OPTIONS
+} from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
 import { QuotationModal } from './QuotationModal';
 import { QuotationPreviewModal } from './QuotationPreviewModal';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { CsvImportModal } from './CsvImportModal';
 
 interface LeadsViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -192,9 +200,10 @@ const getMonogramGradient = (name: string) => {
 export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initialSelectedId }) => {
   const {
     leads, addLead, updateLead, updateLeadStatus, deleteLead,
-    addLeadActivity, convertLeadToClient, addAgreement, currentUser, teamMembers,
+    addLeadActivity, updateLeadActivity, deleteLeadActivity, convertLeadToClient, addAgreement, currentUser, teamMembers,
     tasks, addTask, updateTaskStatus, events, addCalendarEvent, agreements,
-    partners, quotations, convertQuotationToInvoice, updateQuotation
+    partners, quotations, convertQuotationToInvoice, updateQuotation,
+    batchMutateRecords, canPerformAction
   } = store;
 
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('list');
@@ -206,12 +215,14 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
   const [selectedOwner, setSelectedOwner] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'date' | 'value' | 'prob' | 'company'>('date');
   const [showLostColumn, setShowLostColumn] = useState(false);
+  const [isCsvImportOpen, setIsCsvImportOpen] = useState(false);
 
   // Modals & Drawers
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [activeLeadForDetails, setActiveLeadForDetails] = useState<Lead | null>(null);
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
   const [leadToDelete, setLeadToDelete] = useState<Lead | null>(null);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
   const [leadToConvert, setLeadToConvert] = useState<Lead | null>(null);
   const [isConverting, setIsConverting] = useState(false);
 
@@ -253,6 +264,9 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
   // Touchpoint activity in details drawer
   const [newActivityType, setNewActivityType] = useState<LeadActivityType>('Call');
   const [newActivityNotes, setNewActivityNotes] = useState('');
+  const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
+  const [editingActivityType, setEditingActivityType] = useState<LeadActivityType>('Call');
+  const [editingActivityNotes, setEditingActivityNotes] = useState('');
 
   // Conversion configuration modal state
   const [conversionConfig, setConversionConfig] = useState({
@@ -288,18 +302,30 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
   const handleBulkStatusChange = (status: LeadStatus) => {
     if (selectedLeadIds.length === 0) return;
-    selectedLeadIds.forEach(id => updateLeadStatus(id, status));
+    selectedLeadIds.forEach(id =>
+      updateLeadStatus(id, status, status === 'LOST' ? 'Bulk stage update / archived' : undefined)
+    );
+    if (status === 'WON') {
+      const firstUnconverted = leads.find(l => selectedLeadIds.includes(l.id) && !l.convertedClientId);
+      if (firstUnconverted) {
+        confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+        openConvertModal(firstUnconverted);
+      }
+    }
     toast.success('Bulk Stage Update', `Updated ${selectedLeadIds.length} lead(s) to ${status}`);
     setSelectedLeadIds([]);
   };
 
   const handleBulkDelete = () => {
     if (selectedLeadIds.length === 0) return;
-    if (window.confirm(`Move ${selectedLeadIds.length} selected lead(s) to Trash?`)) {
-      selectedLeadIds.forEach(id => deleteLead(id));
-      toast.warning('Bulk Action Complete', `Moved ${selectedLeadIds.length} lead(s) to Trash`);
-      setSelectedLeadIds([]);
-    }
+    setIsBulkDeleteOpen(true);
+  };
+
+  const confirmBulkDelete = async () => {
+    const ids = [...selectedLeadIds];
+    setIsBulkDeleteOpen(false);
+    setSelectedLeadIds([]);
+    await batchMutateRecords('leads', ids, 'delete');
   };
 
   // Dynamic filter options extraction
@@ -335,10 +361,12 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
       onNavigate('leads', undefined);
     } else if (initialSelectedId) {
       const match = leads.find(l => l.id === initialSelectedId);
-      if (match) setActiveLeadForDetails(match);
-      onNavigate('leads', undefined);
+      if (match) {
+        setActiveLeadForDetails(match);
+        onNavigate('leads', undefined);
+      }
     }
-  }, [initialSelectedId]);
+  }, [initialSelectedId, leads, onNavigate]);
 
   // Form State for new lead
   const [newLead, setNewLead] = useState({
@@ -350,13 +378,18 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
     location: '',
     interestedService: 'AI Customer Support & Dispatch Automation',
     estimatedDealValue: 15000,
-    probability: 60,
+    probability: 10,
     source: 'Website',
     assignedTo: currentUser?.fullName || 'Taylor Vance',
     priority: 'High' as Priority,
     status: 'NEW' as LeadStatus,
     nextFollowUp: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     partnerId: '',
+    sopStage: 'Prospect Identified' as LeadStageSop,
+    productCategory: '' as AgxProductCategory | '',
+    budgetRange: CLIENT_BUDGET_OPTIONS[0] as string,
+    currentProcess: '',
+    problemIdentified: '',
     notes: ''
   });
 
@@ -367,6 +400,17 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
     const weightedPipelineValue = activeLeadsList.reduce((acc, l) => acc + ((l.estimatedDealValue || 0) * (l.probability || 50) / 100), 0);
     const wonLeads = leads.filter(l => l.status === 'WON');
     const wonRevenue = wonLeads.reduce((acc, l) => acc + (l.estimatedDealValue || 0), 0);
+    const lostLeads = leads.filter(l => l.status === 'LOST');
+    const lostRevenue = lostLeads.reduce((acc, l) => acc + (l.estimatedDealValue || 0), 0);
+    const reasonMap = new Map<string, { reason: string; count: number; value: number }>();
+    lostLeads.forEach(l => {
+      const r = (l.lossReason || '').trim() || 'Reason Not Specified';
+      const prev = reasonMap.get(r) || { reason: r, count: 0, value: 0 };
+      prev.count += 1;
+      prev.value += (l.estimatedDealValue || 0);
+      reasonMap.set(r, prev);
+    });
+    const lostBreakdown = Array.from(reasonMap.values()).sort((a, b) => b.count - a.count);
     const totalDeals = leads.length;
     const winRate = totalDeals > 0 ? Math.round((wonLeads.length / totalDeals) * 100) : 0;
     const inNegotiationCount = leads.filter(l => l.status === 'NEGOTIATION').length;
@@ -377,6 +421,9 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
       weightedPipelineValue: Math.round(weightedPipelineValue),
       wonCount: wonLeads.length,
       wonRevenue,
+      lostCount: lostLeads.length,
+      lostRevenue,
+      lostBreakdown,
       winRate,
       inNegotiationCount
     };
@@ -414,6 +461,12 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
       return new Date(b.createdAt || '').getTime() - new Date(a.createdAt || '').getTime();
     });
   }, [leads, searchQuery, selectedService, selectedPriority, selectedSource, selectedStage, selectedOwner, showLostColumn, sortBy, viewMode]);
+
+  // Prune selection when active filters/search hide previously selected leads
+  useEffect(() => {
+    const visibleIds = new Set(filteredLeads.map(l => l.id));
+    setSelectedLeadIds(prev => prev.filter(id => visibleIds.has(id)));
+  }, [filteredLeads]);
 
   // Drag and drop in Kanban
   const handleDragOver = (e: React.DragEvent) => e.preventDefault();
@@ -473,22 +526,6 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
     try {
       const result = await convertLeadToClient(leadToConvert.id, conversionConfig);
 
-      // If user requested initial agreement creation
-      if (conversionConfig.createAgreement && result?.client) {
-        addAgreement({
-          name: `${leadToConvert.company || leadToConvert.name} - Master Service Agreement`,
-          agreementType: 'Master Service Agreement',
-          clientId: result.client.id,
-          clientName: result.client.company,
-          projectId: result.project?.id,
-          projectName: result.project?.name,
-          startDate: new Date().toISOString().split('T')[0],
-          expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          commercialValue: leadToConvert.estimatedDealValue || 0,
-          status: 'Draft'
-        });
-      }
-
       confetti({ particleCount: 140, spread: 90, origin: { y: 0.5 } });
       setLeadToConvert(null);
       setActiveLeadForDetails(null);
@@ -511,6 +548,10 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
   const handleOpenWhatsApp = (lead: Lead) => {
     const rawNumber = lead.whatsapp || lead.phone || '';
     const cleanNumber = rawNumber.replace(/[^0-9]/g, '');
+    if (!cleanNumber) {
+      toast.warning('Phone / WhatsApp Missing', `No contact number recorded for ${lead.name}.`);
+      return;
+    }
     const phoneWithCountry = cleanNumber.length === 10 ? `91${cleanNumber}` : cleanNumber;
     const message = encodeURIComponent(`Hi ${lead.name}, this is ${currentUser?.fullName || 'Abhinav'} from AGXperience regarding your interest in ${lead.interestedService}. How can we assist with your automation goals?`);
     window.open(`https://wa.me/${phoneWithCountry}?text=${message}`, '_blank');
@@ -518,17 +559,21 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
   };
 
   const handleOpenCall = (lead: Lead) => {
-    if (lead.phone) {
+    if (lead.phone && lead.phone.trim()) {
       window.location.href = `tel:${lead.phone}`;
       addLeadActivity(lead.id, 'Call', `Placed phone call to ${lead.name} (${lead.phone})`);
+    } else {
+      toast.warning('Phone Missing', `No phone number recorded for ${lead.name}.`);
     }
   };
 
   const handleOpenEmail = (lead: Lead) => {
-    if (lead.email) {
+    if (lead.email && lead.email.trim()) {
       const subject = encodeURIComponent(`AGXperience • Collaboration on ${lead.interestedService}`);
       window.location.href = `mailto:${lead.email}?subject=${subject}`;
       addLeadActivity(lead.id, 'Email', `Sent email to ${lead.name} (${lead.email})`);
+    } else {
+      toast.warning('Email Missing', `No email address recorded for ${lead.name}.`);
     }
   };
 
@@ -671,6 +716,9 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
     const matchedPartner = partners.find(p => p.id === newLead.partnerId);
     const payload = {
       ...newLead,
+      productCategory: newLead.productCategory || undefined,
+      currentProcess: newLead.currentProcess || undefined,
+      problemIdentified: newLead.problemIdentified || undefined,
       partnerId: matchedPartner?.id || undefined,
       partnerName: matchedPartner?.name || undefined,
       partnerCode: matchedPartner?.referralCode || undefined,
@@ -694,6 +742,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
       status: 'NEW',
       nextFollowUp: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       partnerId: '',
+      sopStage: 'Prospect Identified',
+      productCategory: '',
+      budgetRange: CLIENT_BUDGET_OPTIONS[0],
+      currentProcess: '',
+      problemIdentified: '',
       notes: ''
     });
   };
@@ -701,7 +754,18 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
   const handleSaveEditLead = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingLead) return;
-    updateLead(editingLead.id, editingLead);
+    const original = leads.find(l => l.id === editingLead.id);
+    const { status: nextStatus, ...nonStatusUpdates } = editingLead;
+    updateLead(editingLead.id, nonStatusUpdates);
+    if (original && nextStatus !== original.status) {
+      if (nextStatus === 'LOST') {
+        setLeadToMarkLost(editingLead);
+        setLossReasonOption('Budget Constraint / Price Too High');
+        setCustomLossReason('');
+      } else {
+        updateLeadStatus(editingLead.id, nextStatus);
+      }
+    }
     setEditingLead(null);
   };
 
@@ -757,6 +821,13 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
           <button
+            type="button"
+            onClick={() => setIsCsvImportOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold text-xs shadow-2xs transition-colors cursor-pointer"
+          >
+            <Upload size={14} /> Import CSV
+          </button>
+          <button
             onClick={handleExportCsv}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold text-xs shadow-2xs transition-colors cursor-pointer"
           >
@@ -783,6 +854,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
           </div>
 
           <button
+            type="button"
             onClick={() => setIsAddModalOpen(true)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-bold text-xs shadow-md transition-colors cursor-pointer"
           >
@@ -858,6 +930,36 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
         </div>
       </div>
 
+      {/* Lost Deal Breakdown Insights */}
+      {metrics.lostCount > 0 && (
+        <div className="bg-white rounded-3xl border border-rose-100/80 p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+              <ShieldAlert size={17} />
+            </div>
+            <div>
+              <div className="text-xs font-extrabold text-gray-900">
+                Lost Deal Breakdown ({metrics.lostCount} closed lost • ₹{metrics.lostRevenue.toLocaleString('en-IN')})
+              </div>
+              <p className="text-[11px] text-gray-500">Top loss drivers captured when moving opportunities to Closed Lost</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {metrics.lostBreakdown.slice(0, 5).map((item) => (
+              <span
+                key={item.reason}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50/70 border border-rose-200/70 text-[11px] font-bold text-rose-800"
+              >
+                <span>{item.reason}</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-white text-rose-700 text-[10px] font-black tabular-nums">
+                  {item.count}
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Row 2: Dynamic Filters & Search */}
       <div className="bg-white p-4 rounded-3xl border border-gray-100 shadow-sm space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -879,81 +981,92 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
           <div className="flex items-center gap-2 flex-wrap">
             {/* Dynamic Services Filter */}
-            <select
-              value={selectedService}
-              onChange={(e) => setSelectedService(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300 max-w-[180px] truncate"
-            >
-              <option value="All">All Services ({dynamicServices.length})</option>
-              {dynamicServices.map((svc) => (
-                <option key={svc} value={svc}>{svc}</option>
-              ))}
-            </select>
+            <div className="w-40 sm:w-44">
+              <CustomSelect
+                ariaLabel="Filter by service"
+                value={selectedService}
+                onChange={(val) => setSelectedService(val)}
+                options={[
+                  { value: 'All', label: `All Services (${dynamicServices.length})` },
+                  ...dynamicServices.map((svc) => ({ value: svc, label: svc }))
+                ]}
+              />
+            </div>
 
             {/* Stage Filter (Table mode) */}
             {viewMode === 'list' && (
-              <select
-                value={selectedStage}
-                onChange={(e) => setSelectedStage(e.target.value)}
-                className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-              >
-                <option value="All">All Stages</option>
-                {STAGE_ORDER.concat(['LOST']).map((st) => (
-                  <option key={st} value={st}>{st}</option>
-                ))}
-              </select>
+              <div className="w-36">
+                <CustomSelect
+                  ariaLabel="Filter by pipeline stage"
+                  value={selectedStage}
+                  onChange={(val) => setSelectedStage(val)}
+                  options={[
+                    { value: 'All', label: 'All Stages' },
+                    ...STAGE_ORDER.concat(['LOST']).map((st) => ({ value: st, label: st }))
+                  ]}
+                />
+              </div>
             )}
 
             {/* Priority Filter */}
-            <select
-              value={selectedPriority}
-              onChange={(e) => setSelectedPriority(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Priorities</option>
-              <option value="Urgent">Urgent 🚨</option>
-              <option value="High">High 🔥</option>
-              <option value="Medium">Medium</option>
-              <option value="Low">Low</option>
-            </select>
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by priority"
+                value={selectedPriority}
+                onChange={(val) => setSelectedPriority(val)}
+                options={[
+                  { value: 'All', label: 'All Priorities' },
+                  { value: 'Urgent', label: 'Urgent 🚨' },
+                  { value: 'High', label: 'High 🔥' },
+                  { value: 'Medium', label: 'Medium' },
+                  { value: 'Low', label: 'Low' }
+                ]}
+              />
+            </div>
 
             {/* Sources Filter */}
-            <select
-              value={selectedSource}
-              onChange={(e) => setSelectedSource(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Sources ({dynamicSources.length})</option>
-              {dynamicSources.map((src) => (
-                <option key={src} value={src}>{src}</option>
-              ))}
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Filter by source"
+                value={selectedSource}
+                onChange={(val) => setSelectedSource(val)}
+                options={[
+                  { value: 'All', label: `All Sources (${dynamicSources.length})` },
+                  ...dynamicSources.map((src) => ({ value: src, label: src }))
+                ]}
+              />
+            </div>
 
             {/* Owner Filter */}
-            <select
-              value={selectedOwner}
-              onChange={(e) => setSelectedOwner(e.target.value)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="All">All Owners</option>
-              {dynamicOwners.map((own) => (
-                <option key={own} value={own}>{own}</option>
-              ))}
-            </select>
+            <div className="w-36">
+              <CustomSelect
+                ariaLabel="Filter by deal owner"
+                value={selectedOwner}
+                onChange={(val) => setSelectedOwner(val)}
+                options={[
+                  { value: 'All', label: 'All Owners' },
+                  ...dynamicOwners.map((own) => ({ value: own, label: own }))
+                ]}
+              />
+            </div>
 
             {/* Sort Filter */}
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer hover:border-gray-300"
-            >
-              <option value="date">Sort: Recent</option>
-              <option value="value">Sort: Deal Value</option>
-              <option value="prob">Sort: Probability</option>
-              <option value="company">Sort: Company</option>
-            </select>
+            <div className="w-40">
+              <CustomSelect
+                ariaLabel="Sort leads"
+                value={sortBy}
+                onChange={(val) => setSortBy(val as any)}
+                options={[
+                  { value: 'date', label: 'Sort: Recent' },
+                  { value: 'value', label: 'Sort: Deal Value' },
+                  { value: 'prob', label: 'Sort: Probability' },
+                  { value: 'company', label: 'Sort: Company' }
+                ]}
+              />
+            </div>
 
             <button
+              type="button"
               onClick={() => setShowLostColumn(!showLostColumn)}
               className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
                 showLostColumn
@@ -1175,6 +1288,46 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                               </div>
 
                               <div className="flex items-center gap-1">
+                                {(() => {
+                                  const idx = visibleColumns.findIndex(c => c.status === lead.status);
+                                  const prevCol = idx > 0 ? visibleColumns[idx - 1] : null;
+                                  const nextCol = idx >= 0 && idx < visibleColumns.length - 1 ? visibleColumns[idx + 1] : null;
+                                  return (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={!prevCol}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (prevCol) updateLeadStatus(lead.id, prevCol.status);
+                                        }}
+                                        aria-label={prevCol ? `Move ${lead.name} back to ${prevCol.label}` : 'At first stage'}
+                                        title={prevCol ? `Move back to ${prevCol.label}` : 'At first stage'}
+                                        className="px-1.5 py-0.5 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 disabled:opacity-30 rounded cursor-pointer"
+                                      >
+                                        &larr;
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={!nextCol}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (nextCol) {
+                                            updateLeadStatus(lead.id, nextCol.status);
+                                            if (nextCol.status === 'WON' && !lead.convertedClientId) {
+                                              openConvertModal(lead);
+                                            }
+                                          }
+                                        }}
+                                        aria-label={nextCol ? `Move ${lead.name} forward to ${nextCol.label}` : 'At final stage'}
+                                        title={nextCol ? `Move to ${nextCol.label}` : 'At final stage'}
+                                        className="px-1.5 py-0.5 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 disabled:opacity-30 rounded cursor-pointer"
+                                      >
+                                        &rarr;
+                                      </button>
+                                    </>
+                                  );
+                                })()}
                                 <button
                                   onClick={(e) => { e.stopPropagation(); setEditingLead(lead); }}
                                   className="p-1 text-gray-400 hover:text-indigo-600 rounded-lg hover:bg-gray-100 cursor-pointer btn-press"
@@ -1236,18 +1389,18 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                 <span className="text-xs font-bold text-gray-200">leads selected</span>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <select
-                  onChange={(e) => {
-                    if (e.target.value) handleBulkStatusChange(e.target.value as LeadStatus);
-                  }}
-                  defaultValue=""
-                  className="bg-gray-800 border border-gray-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg outline-none cursor-pointer"
-                >
-                  <option value="" disabled>Change Stage...</option>
-                  {STAGE_ORDER.concat(['LOST']).map(st => (
-                    <option key={st} value={st}>{st}</option>
-                  ))}
-                </select>
+                <div className="w-44">
+                  <CustomSelect
+                    theme="dark"
+                    ariaLabel="Bulk change stage"
+                    placeholder="Change Stage..."
+                    value=""
+                    onChange={(val) => {
+                      if (val) handleBulkStatusChange(val as LeadStatus);
+                    }}
+                    options={STAGE_ORDER.concat(['LOST']).map(st => ({ value: st, label: st }))}
+                  />
+                </div>
                 <button
                   onClick={handleBulkDelete}
                   className="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -1338,30 +1491,30 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                         </td>
 
                         <td className="py-3.5 px-3" onClick={(e) => e.stopPropagation()}>
-                          <select
-                            value={lead.status}
-                            onChange={(e) => {
-                              const newSt = e.target.value as LeadStatus;
-                              if (newSt === 'LOST') {
-                                setLeadToMarkLost(lead);
-                                setLossReasonOption('Budget Constraint / Price Too High');
-                                setCustomLossReason('');
-                                return;
-                              }
-                              updateLeadStatus(lead.id, newSt);
-                              if (newSt === 'WON') {
-                                confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-                                if (!lead.convertedClientId) {
-                                  openConvertModal(lead);
+                          <div className="w-36">
+                            <CustomSelect
+                              ariaLabel={`Stage for ${lead.company || lead.name}`}
+                              value={lead.status}
+                              onChange={(val) => {
+                                const newSt = val as LeadStatus;
+                                if (newSt === 'LOST') {
+                                  setLeadToMarkLost(lead);
+                                  setLossReasonOption('Budget Constraint / Price Too High');
+                                  setCustomLossReason('');
+                                  return;
                                 }
-                              }
-                            }}
-                            className="bg-gray-50 border border-gray-200 text-[11px] font-bold text-gray-800 rounded-lg px-2.5 py-1 outline-none cursor-pointer hover:border-gray-300"
-                          >
-                            {STAGE_ORDER.concat(['LOST']).map(st => (
-                              <option key={st} value={st}>{st}</option>
-                            ))}
-                          </select>
+                                updateLeadStatus(lead.id, newSt);
+                                if (newSt === 'WON') {
+                                  confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+                                  if (!lead.convertedClientId) {
+                                    openConvertModal(lead);
+                                  }
+                                }
+                              }}
+                              buttonClassName="py-1 px-2.5 text-[11px]"
+                              options={STAGE_ORDER.concat(['LOST']).map(st => ({ value: st, label: st }))}
+                            />
+                          </div>
                           {lead.status === 'LOST' && lead.lossReason && (
                             <div className="text-[10px] text-rose-600 font-semibold mt-0.5 truncate max-w-[120px]" title={lead.lossReason}>
                               {lead.lossReason}
@@ -1469,17 +1622,17 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
       {/* Row 5: 360° Lead Details Pop-up Modal */}
       {currentActiveLead && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md"
-          onClick={() => setActiveLeadForDetails(null)}
+        <NativeModal
+          isOpen={Boolean(currentActiveLead)}
+          onClose={() => setActiveLeadForDetails(null)}
+          titleId="lead-details-modal-title"
+          backdropClassName="backdrop:bg-black/75 backdrop:backdrop-blur-md"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 12 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
-            onClick={e => e.stopPropagation()}
-            className="bg-white w-full max-w-4xl max-h-[90vh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
+            className="bg-white w-full max-w-4xl max-h-[90dvh] rounded-3xl shadow-[0_25px_70px_-15px_rgba(0,0,0,0.35)] border border-gray-100 flex flex-col overflow-hidden"
           >
             <div className="flex flex-col flex-1 min-h-0">
               <div className="p-5 sm:p-6 border-b border-gray-100 bg-white/95 backdrop-blur-md shrink-0">
@@ -1490,7 +1643,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                     </div>
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-extrabold text-lg sm:text-xl text-gray-900">{currentActiveLead.company || currentActiveLead.name}</h3>
+                        <h3 id="lead-details-modal-title" className="font-extrabold text-lg sm:text-xl text-gray-900">{currentActiveLead.company || currentActiveLead.name}</h3>
                         <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${STATUS_COLORS[currentActiveLead.status] || 'bg-gray-100 text-gray-700 border-gray-200'}`}>
                           {currentActiveLead.status}
                         </span>
@@ -1503,6 +1656,8 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                   </div>
 
                   <button
+                    type="button"
+                    aria-label="Close lead details"
                     onClick={() => setActiveLeadForDetails(null)}
                     className="p-2 text-gray-400 hover:text-black rounded-xl hover:bg-gray-100 cursor-pointer transition-colors"
                   >
@@ -1516,7 +1671,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                     <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Pipeline Stage Progression</span>
                     <span className="text-xs font-extrabold text-indigo-600">{currentActiveLead.status}</span>
                   </div>
-                  <div className="grid grid-cols-6 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-1.5">
                     {STAGE_ORDER.map((stage, idx) => {
                       const currentIdx = STAGE_ORDER.indexOf(currentActiveLead.status);
                       const isComplete = currentIdx >= idx;
@@ -1525,6 +1680,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                       return (
                         <button
                           key={stage}
+                          type="button"
                           onClick={() => {
                             updateLeadStatus(currentActiveLead.id, stage);
                             if (stage === 'WON') {
@@ -1534,9 +1690,9 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                               }
                             }
                           }}
-                          className={`py-1.5 px-1 rounded-lg text-[9px] font-bold text-center transition-all cursor-pointer truncate ${
+                          className={`py-1.5 px-2 rounded-lg text-[10px] font-bold text-center transition-all cursor-pointer truncate ${
                             isCurrent
-                              ? 'bg-black text-[#CCFF00] shadow-xs'
+                              ? 'bg-black text-[#CCFF00] shadow-sm'
                               : isComplete
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
@@ -1683,7 +1839,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <span className="text-gray-400 block text-[10px] uppercase">Service Offering</span>
                       <strong className="text-gray-900 text-xs">{currentActiveLead.interestedService}</strong>
@@ -1768,7 +1924,120 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                   const totalLinked = activeLeadTasks.length + activeLeadEvents.length + activeLeadAgreements.length + activeLeadQuotations.length;
 
                   return (
-                    <div className="bg-white rounded-2xl border border-gray-200/80 p-4 space-y-4 shadow-2xs">
+                    <>
+                      <div className="bg-white rounded-2xl border border-gray-200/80 p-4 space-y-3 shadow-2xs">
+                        <div className="flex items-center justify-between pb-2.5 border-b border-gray-100">
+                          <div>
+                            <h4 className="font-extrabold text-sm text-gray-900">SOP Qualification & Discovery</h4>
+                            <p className="text-[10px] text-gray-400 font-semibold">Track 14-step SOP stage, target product fit & demo readiness</p>
+                          </div>
+                          {currentActiveLead.qualification?.isQualified && (
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              Qualified
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                          <div>
+                            <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">SOP Stage</label>
+                            <CustomSelect
+                              ariaLabel="Lead SOP Stage"
+                              value={currentActiveLead.sopStage || 'Prospect Identified'}
+                              onChange={(val) => updateLead(currentActiveLead.id, { sopStage: val as LeadStageSop })}
+                              options={LEAD_STAGES_SOP.map(s => ({ value: s.stage, label: `${s.stepNumber}. ${s.stage}` }))}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">Product Category</label>
+                            <CustomSelect
+                              ariaLabel="Lead Product Category"
+                              value={currentActiveLead.productCategory || ''}
+                              onChange={(val) => updateLead(currentActiveLead.id, { productCategory: (val || undefined) as AgxProductCategory | undefined })}
+                              options={[
+                                { value: '', label: 'Select Category...' },
+                                ...AGX_PRODUCT_CATEGORIES.map(c => ({ value: c.id, label: c.name }))
+                              ]}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">Budget Range</label>
+                            <CustomSelect
+                              ariaLabel="Lead Budget Range"
+                              value={currentActiveLead.budgetRange || CLIENT_BUDGET_OPTIONS[0]}
+                              onChange={(val) => updateLead(currentActiveLead.id, { budgetRange: val })}
+                              options={CLIENT_BUDGET_OPTIONS.map(b => ({ value: b, label: b }))}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">Next Follow-Up / Demo Date</label>
+                            <CustomDatePicker
+                              ariaLabel="Next Follow-Up / Demo Date"
+                              value={currentActiveLead.nextFollowUp ? currentActiveLead.nextFollowUp.slice(0, 10) : ''}
+                              onChange={(val) => updateLead(currentActiveLead.id, { nextFollowUp: val })}
+                              triggerClassName="px-2.5 py-1.5"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                          <div>
+                            <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">Current Workflow</label>
+                            <input
+                              type="text"
+                              value={currentActiveLead.currentProcess || ''}
+                              onChange={(e) => updateLead(currentActiveLead.id, { currentProcess: e.target.value })}
+                              placeholder="Excel, WhatsApp, Manual..."
+                              className="w-full bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs outline-none focus:border-black"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">Core Problem Identified</label>
+                            <input
+                              type="text"
+                              value={currentActiveLead.problemIdentified || ''}
+                              onChange={(e) => updateLead(currentActiveLead.id, { problemIdentified: e.target.value })}
+                              placeholder="Missed follow-ups, manual ledger..."
+                              className="w-full bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs outline-none focus:border-black"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                          {([
+                            ['targetCategoryFit', 'Category Fit'],
+                            ['decisionMakerConfirmed', 'Decision Maker'],
+                            ['willingnessToEvaluate', 'Willing to Evaluate'],
+                            ['customizationFeasibilityApproved', 'Scope Feasible']
+                          ] as const).map(([key, label]) => {
+                            const q = currentActiveLead.qualification || {
+                              targetCategoryFit: false,
+                              identifiedProblem: currentActiveLead.problemIdentified || '',
+                              currentProcess: 'Other' as const,
+                              decisionMakerConfirmed: false,
+                              willingnessToEvaluate: false,
+                              realisticTimeline: '30 days',
+                              customizationFeasibilityApproved: false,
+                              isQualified: false
+                            };
+                            const checked = Boolean(q[key]);
+                            return (
+                              <label key={key} className="flex items-center gap-2 p-2 rounded-xl bg-gray-50 border border-gray-200/70 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const nextQ = { ...q, [key]: e.target.checked };
+                                    nextQ.isQualified = nextQ.targetCategoryFit && nextQ.decisionMakerConfirmed && nextQ.willingnessToEvaluate && nextQ.customizationFeasibilityApproved;
+                                    updateLead(currentActiveLead.id, { qualification: nextQ });
+                                  }}
+                                  className="w-3.5 h-3.5 rounded accent-black"
+                                />
+                                <span className="font-semibold text-gray-700">{label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-2xl border border-gray-200/80 p-4 space-y-4 shadow-2xs">
                       <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                         <div className="flex items-center gap-2">
                           <div className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-xs">
@@ -1958,6 +2227,16 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                                   }`}>
                                     {agreement.status}
                                   </span>
+                                  {agreement.status !== 'Signed' && agreement.status !== 'Voided' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onNavigate('documents', `send:${agreement.id}`)}
+                                      className="px-2 py-1 text-[10px] font-bold bg-black text-[#CCFF00] hover:bg-gray-800 rounded-lg cursor-pointer transition-colors"
+                                      title="Send for Electronic Signature"
+                                    >
+                                      Send E-Sign
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => onNavigate('documents', agreement.id)}
                                     className="p-1.5 text-amber-700 hover:bg-amber-100 rounded-lg cursor-pointer transition-colors"
@@ -2028,6 +2307,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                         )}
                       </div>
                     </div>
+                    </>
                   );
                 })()}
 
@@ -2081,16 +2361,86 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                       <p className="text-gray-400 text-center py-4 text-xs italic">No logged touchpoints yet. Use the logger above to track calls & chats.</p>
                     ) : (
                       currentActiveLead.activities.map((act) => (
-                        <div key={act.id} className="p-3 bg-gray-50 border border-gray-100 rounded-xl space-y-1">
-                          <div className="flex items-center justify-between text-[10px]">
+                        <div key={act.id} className="p-3 bg-gray-50 border border-gray-100 rounded-xl space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[10px]">
                             <span className="font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
                               {act.activityType}
                             </span>
-                            <span className="text-gray-400 font-mono">
-                              {new Date(act.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-gray-400 font-mono">
+                                {new Date(act.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingActivityId(act.id);
+                                  setEditingActivityType(act.activityType);
+                                  setEditingActivityNotes(act.notes);
+                                }}
+                                className="p-1 text-gray-400 hover:text-black rounded cursor-pointer"
+                                title="Edit activity"
+                              >
+                                <Edit3 size={11} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteLeadActivity(currentActiveLead.id, act.id)}
+                                className="p-1 text-gray-400 hover:text-rose-600 rounded cursor-pointer"
+                                title="Delete activity"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            </div>
                           </div>
-                          <p className="text-gray-700 text-xs leading-relaxed">{act.notes}</p>
+                          {editingActivityId === act.id ? (
+                            <div className="space-y-2 pt-1">
+                              <div className="flex items-center gap-1 flex-wrap">
+                                {(['Call', 'WhatsApp', 'Email', 'Meeting', 'Note'] as LeadActivityType[]).map((t) => (
+                                  <button
+                                    key={t}
+                                    type="button"
+                                    onClick={() => setEditingActivityType(t)}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                      editingActivityType === t ? 'bg-black text-white' : 'bg-white border border-gray-200 text-gray-600'
+                                    }`}
+                                  >
+                                    {t}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={editingActivityNotes}
+                                  onChange={(e) => setEditingActivityNotes(e.target.value)}
+                                  className="flex-1 bg-white border border-gray-200 rounded-lg px-2.5 py-1 text-xs outline-none focus:border-black"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!editingActivityNotes.trim()) return;
+                                    updateLeadActivity(currentActiveLead.id, act.id, {
+                                      activityType: editingActivityType,
+                                      notes: editingActivityNotes.trim()
+                                    });
+                                    setEditingActivityId(null);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-black text-white font-bold text-[10px] cursor-pointer"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingActivityId(null)}
+                                  className="px-2 py-1 rounded-lg border border-gray-200 text-gray-600 font-bold text-[10px] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-gray-700 text-xs leading-relaxed">{act.notes}</p>
+                          )}
                           <div className="text-[10px] text-gray-400 font-medium">Logged by: {act.userName}</div>
                         </div>
                       ))
@@ -2130,28 +2480,38 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Row 6: Convert Lead to Client Modal */}
       {leadToConvert && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(leadToConvert)}
+          onClose={() => setLeadToConvert(null)}
+          titleId="convert-lead-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2">
-                <div className="w-9 h-9 rounded-xl bg-[#CCFF00] text-black font-black flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-[#CCFF00] text-black font-black flex items-center justify-center shrink-0">
                   <Sparkles size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-gray-900">Convert Lead to Client Account</h3>
+                  <h3 id="convert-lead-modal-title" className="font-extrabold text-base text-gray-900">Convert Lead to Client Account</h3>
                   <p className="text-[11px] text-gray-400">Instantiate Client, Production Project & Legal Agreement</p>
                 </div>
               </div>
-              <button onClick={() => setLeadToConvert(null)} className="p-1 text-gray-400 hover:text-black cursor-pointer">
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setLeadToConvert(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -2165,39 +2525,36 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Assigned Account Manager</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Assigned Account Manager"
                   value={conversionConfig.accountManager}
-                  onChange={(e) => setConversionConfig({ ...conversionConfig, accountManager: e.target.value })}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                >
-                  {teamMembers.map(m => (
-                    <option key={m.id} value={m.fullName}>{m.fullName} ({m.role})</option>
-                  ))}
-                </select>
+                  onChange={(val) => setConversionConfig({ ...conversionConfig, accountManager: val })}
+                  options={teamMembers.map(m => ({ value: m.fullName, label: `${m.fullName} (${m.role})` }))}
+                />
               </div>
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Target Project Delivery Date</label>
-                <input
-                  type="date"
+                <CustomDatePicker
+                  ariaLabel="Target Project Delivery Date"
                   value={conversionConfig.projectDueDate}
-                  onChange={(e) => setConversionConfig({ ...conversionConfig, projectDueDate: e.target.value })}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none"
+                  onChange={(val) => setConversionConfig({ ...conversionConfig, projectDueDate: val })}
                 />
               </div>
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Contract Milestone Tranches</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Contract Milestone Tranches"
                   value={conversionConfig.milestoneSplit}
-                  onChange={(e) => setConversionConfig({ ...conversionConfig, milestoneSplit: e.target.value as any })}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer font-semibold"
-                >
-                  <option value="50/50">50/50 Split (Architecture 50% + Delivery 50%)</option>
-                  <option value="40/30/30">40/30/30 Split (Kickoff 40% + Alpha 30% + Go-Live 30%)</option>
-                  <option value="30/70">30/70 Split (Advance 30% + Final Handover 70%)</option>
-                  <option value="100">100% Single Tranche (Full Handover Delivery)</option>
-                </select>
+                  onChange={(val) => setConversionConfig({ ...conversionConfig, milestoneSplit: val as any })}
+                  options={[
+                    { value: '50/50', label: '50/50 Split (Architecture 50% + Delivery 50%)' },
+                    { value: '40/30/30', label: '40/30/30 Split (Kickoff 40% + Alpha 30% + Go-Live 30%)' },
+                    { value: '30/70', label: '30/70 Split (Advance 30% + Final Handover 70%)' },
+                    { value: '100', label: '100% Single Tranche (Full Handover Delivery)' }
+                  ]}
+                />
                 <span className="text-[10px] text-gray-400 mt-1 block">
                   Automatically initializes milestone deliverables in the project roadmap with proportional billing amounts.
                 </span>
@@ -2235,28 +2592,38 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Loss Reason Capture Modal */}
       {leadToMarkLost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(leadToMarkLost)}
+          onClose={() => setLeadToMarkLost(null)}
+          titleId="mark-lost-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-gray-100"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2">
-                <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 font-black flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 font-black flex items-center justify-center shrink-0">
                   <AlertCircle size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-gray-900">Mark Opportunity as Lost</h3>
+                  <h3 id="mark-lost-modal-title" className="font-extrabold text-base text-gray-900">Mark Opportunity as Lost</h3>
                   <p className="text-[11px] text-gray-400">Capture reason for sales pipeline analytics</p>
                 </div>
               </div>
-              <button onClick={() => setLeadToMarkLost(null)} className="p-1 text-gray-400 hover:text-black cursor-pointer">
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setLeadToMarkLost(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -2269,19 +2636,20 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Primary Loss Reason *</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Primary Loss Reason"
                   value={lossReasonOption}
-                  onChange={(e) => setLossReasonOption(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer font-semibold"
-                >
-                  <option value="Budget Constraint / Price Too High">Budget Constraint / Price Too High</option>
-                  <option value="Chose Competitor">Chose Competitor</option>
-                  <option value="Project Postponed / Timing Mismatch">Project Postponed / Timing Mismatch</option>
-                  <option value="No Response / Ghosted">No Response / Ghosted</option>
-                  <option value="Scope / Feature Mismatch">Scope / Feature Mismatch</option>
-                  <option value="Internal Solution Chosen">Internal Solution Chosen</option>
-                  <option value="Other">Other (Specify Custom Reason)...</option>
-                </select>
+                  onChange={(val) => setLossReasonOption(val)}
+                  options={[
+                    { value: 'Budget Constraint / Price Too High', label: 'Budget Constraint / Price Too High' },
+                    { value: 'Chose Competitor', label: 'Chose Competitor' },
+                    { value: 'Project Postponed / Timing Mismatch', label: 'Project Postponed / Timing Mismatch' },
+                    { value: 'No Response / Ghosted', label: 'No Response / Ghosted' },
+                    { value: 'Scope / Feature Mismatch', label: 'Scope / Feature Mismatch' },
+                    { value: 'Internal Solution Chosen', label: 'Internal Solution Chosen' },
+                    { value: 'Other', label: 'Other (Specify Custom Reason)...' }
+                  ]}
+                />
               </div>
 
               {lossReasonOption === 'Other' && (
@@ -2315,20 +2683,30 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Row 7: Add Lead Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={isAddModalOpen}
+          onClose={() => setIsAddModalOpen(false)}
+          titleId="add-lead-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-xl w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-xl w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Create New Inbound Lead</h3>
-              <button onClick={() => setIsAddModalOpen(false)} className="p-1 text-gray-400 hover:text-black cursor-pointer">
+              <h3 id="add-lead-modal-title" className="font-extrabold text-lg text-gray-900">Create New Inbound Lead</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsAddModalOpen(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -2395,15 +2773,12 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Assigned Deal Owner</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Assigned Deal Owner"
                     value={newLead.assignedTo}
-                    onChange={(e) => setNewLead({ ...newLead, assignedTo: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicOwners.map(o => (
-                      <option key={o} value={o}>{o}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewLead({ ...newLead, assignedTo: val })}
+                    options={dynamicOwners}
+                  />
                 </div>
               </div>
 
@@ -2432,28 +2807,26 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Initial Stage</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Initial Stage"
                     value={newLead.status}
-                    onChange={(e) => setNewLead({ ...newLead, status: e.target.value as LeadStatus })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {PIPELINE_COLUMNS.map(c => (
-                      <option key={c.status} value={c.status}>{c.label}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setNewLead({ ...newLead, status: val as LeadStatus })}
+                    options={PIPELINE_COLUMNS.map(c => ({ value: c.status, label: c.label }))}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Priority</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Lead Priority"
                     value={newLead.priority}
-                    onChange={(e) => setNewLead({ ...newLead, priority: e.target.value as Priority })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Urgent">Urgent 🚨</option>
-                    <option value="High">High 🔥</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Low">Low</option>
-                  </select>
+                    onChange={(val) => setNewLead({ ...newLead, priority: val as Priority })}
+                    options={[
+                      { value: 'Urgent', label: 'Urgent 🚨' },
+                      { value: 'High', label: 'High 🔥' },
+                      { value: 'Medium', label: 'Medium' },
+                      { value: 'Low', label: 'Low' }
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Win Probability (%)</label>
@@ -2471,31 +2844,23 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Acquisition Source</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Acquisition Source"
                     value={ALL_PRESET_SOURCES.includes(newLead.source) ? newLead.source : 'Other'}
-                    onChange={(e) => {
-                      const val = e.target.value;
+                    onChange={(val) => {
                       if (val === 'Other') {
                         setNewLead({ ...newLead, source: '' });
                       } else {
                         setNewLead({ ...newLead, source: val });
                       }
                     }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    {ACQUISITION_SOURCE_GROUPS.map((grp) => (
-                      <optgroup key={grp.group} label={grp.group}>
-                        {grp.options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                    <optgroup label="✨ Custom Channel">
-                      <option value="Other">Other (Specify Custom Source)...</option>
-                    </optgroup>
-                  </select>
+                    options={[
+                      ...ACQUISITION_SOURCE_GROUPS.flatMap((grp) =>
+                        grp.options.map((opt) => ({ value: opt, label: opt, badge: grp.group }))
+                      ),
+                      { value: 'Other', label: 'Other (Specify Custom Source)...', badge: 'Custom' }
+                    ]}
+                  />
                   {!ALL_PRESET_SOURCES.includes(newLead.source) && (
                     <input
                       type="text"
@@ -2509,29 +2874,85 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Next Follow-up Date</label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Next Follow-up Date"
                     value={newLead.nextFollowUp ? newLead.nextFollowUp.split('T')[0] : ''}
-                    onChange={(e) => setNewLead({ ...newLead, nextFollowUp: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                    onChange={(val) => setNewLead({ ...newLead, nextFollowUp: val })}
                   />
                 </div>
               </div>
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Referred By Partner (Optional)</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Referred By Partner"
                   value={newLead.partnerId || ''}
-                  onChange={(e) => setNewLead({ ...newLead, partnerId: e.target.value })}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black text-xs"
-                >
-                  <option value="">No Partner Attribution (Direct Lead)</option>
-                  {partners.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.referralCode}) — {Math.round((p.commissionRate >= 1 ? p.commissionRate : p.commissionRate * 100))}% Tier
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setNewLead({ ...newLead, partnerId: val })}
+                  options={[
+                    { value: '', label: 'No Partner Attribution (Direct Lead)' },
+                    ...partners.map(p => ({
+                      value: p.id,
+                      label: `${p.name} (${p.referralCode}) — ${Math.round((p.commissionRate >= 1 ? p.commissionRate : p.commissionRate * 100))}% Tier`
+                    }))
+                  ]}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Product Category</label>
+                  <CustomSelect
+                    ariaLabel="Product Category"
+                    value={newLead.productCategory}
+                    onChange={(val) => setNewLead({ ...newLead, productCategory: val as AgxProductCategory | '' })}
+                    options={[
+                      { value: '', label: 'Select Category (Optional)' },
+                      ...AGX_PRODUCT_CATEGORIES.map(c => ({ value: c.id, label: c.name }))
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">SOP Discovery Stage</label>
+                  <CustomSelect
+                    ariaLabel="SOP Stage"
+                    value={newLead.sopStage}
+                    onChange={(val) => setNewLead({ ...newLead, sopStage: val as LeadStageSop })}
+                    options={LEAD_STAGES_SOP.map(s => ({ value: s.stage, label: `${s.stepNumber}. ${s.stage}` }))}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Budget Range</label>
+                  <CustomSelect
+                    ariaLabel="Budget Range"
+                    value={newLead.budgetRange}
+                    onChange={(val) => setNewLead({ ...newLead, budgetRange: val })}
+                    options={CLIENT_BUDGET_OPTIONS.map(b => ({ value: b, label: b }))}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Current Process</label>
+                  <input
+                    type="text"
+                    value={newLead.currentProcess}
+                    onChange={(e) => setNewLead({ ...newLead, currentProcess: e.target.value })}
+                    placeholder="Excel, WhatsApp, Manual..."
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Core Problem Identified</label>
+                <input
+                  type="text"
+                  value={newLead.problemIdentified}
+                  onChange={(e) => setNewLead({ ...newLead, problemIdentified: e.target.value })}
+                  placeholder="Concrete workflow bottleneck or manual pain..."
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                />
               </div>
 
               <div>
@@ -2562,20 +2983,30 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Row 8: Edit Lead Modal */}
       {editingLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(editingLead)}
+          onClose={() => setEditingLead(null)}
+          titleId="edit-lead-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-xl w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-xl w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <h3 className="font-extrabold text-lg text-gray-900">Edit Lead Dossier</h3>
-              <button onClick={() => setEditingLead(null)} className="p-1 text-gray-400 hover:text-black cursor-pointer">
+              <h3 id="edit-lead-modal-title" className="font-extrabold text-lg text-gray-900">Edit Lead Dossier</h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setEditingLead(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -2619,7 +3050,13 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                   <input
                     type="text"
                     value={editingLead.phone || ''}
-                    onChange={(e) => setEditingLead({ ...editingLead, phone: e.target.value, whatsapp: e.target.value })}
+                    onChange={(e) => setEditingLead({
+                      ...editingLead,
+                      phone: e.target.value,
+                      whatsapp: (!editingLead.whatsapp || editingLead.whatsapp === editingLead.phone)
+                        ? e.target.value
+                        : editingLead.whatsapp
+                    })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
                   />
                 </div>
@@ -2637,15 +3074,12 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Assigned Deal Owner</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Assigned Deal Owner"
                     value={editingLead.assignedTo || ''}
-                    onChange={(e) => setEditingLead({ ...editingLead, assignedTo: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {dynamicOwners.map(o => (
-                      <option key={o} value={o}>{o}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setEditingLead({ ...editingLead, assignedTo: val })}
+                    options={dynamicOwners}
+                  />
                 </div>
               </div>
 
@@ -2673,28 +3107,26 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Stage</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Pipeline Stage"
                     value={editingLead.status}
-                    onChange={(e) => setEditingLead({ ...editingLead, status: e.target.value as LeadStatus })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    {PIPELINE_COLUMNS.map(c => (
-                      <option key={c.status} value={c.status}>{c.label}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setEditingLead({ ...editingLead, status: val as LeadStatus })}
+                    options={PIPELINE_COLUMNS.map(c => ({ value: c.status, label: c.label }))}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Priority</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Lead Priority"
                     value={editingLead.priority}
-                    onChange={(e) => setEditingLead({ ...editingLead, priority: e.target.value as Priority })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer"
-                  >
-                    <option value="Urgent">Urgent 🚨</option>
-                    <option value="High">High 🔥</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Low">Low</option>
-                  </select>
+                    onChange={(val) => setEditingLead({ ...editingLead, priority: val as Priority })}
+                    options={[
+                      { value: 'Urgent', label: 'Urgent 🚨' },
+                      { value: 'High', label: 'High 🔥' },
+                      { value: 'Medium', label: 'Medium' },
+                      { value: 'Low', label: 'Low' }
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Win Probability (%)</label>
@@ -2712,10 +3144,10 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Acquisition Source</label>
-                  <select
-                    value={ALL_PRESET_SOURCES.includes(editingLead.source || '') ? editingLead.source : 'Other'}
-                    onChange={(e) => {
-                      const val = e.target.value;
+                  <CustomSelect
+                    ariaLabel="Acquisition Source"
+                    value={ALL_PRESET_SOURCES.includes(editingLead.source || '') ? (editingLead.source || '') : 'Other'}
+                    onChange={(val) => {
                       if (val === 'Other') {
                         setEditingLead({
                           ...editingLead,
@@ -2725,21 +3157,13 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                         setEditingLead({ ...editingLead, source: val });
                       }
                     }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    {ACQUISITION_SOURCE_GROUPS.map((grp) => (
-                      <optgroup key={grp.group} label={grp.group}>
-                        {grp.options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                    <optgroup label="✨ Custom Channel">
-                      <option value="Other">Other (Specify Custom Source)...</option>
-                    </optgroup>
-                  </select>
+                    options={[
+                      ...ACQUISITION_SOURCE_GROUPS.flatMap((grp) =>
+                        grp.options.map((opt) => ({ value: opt, label: opt, badge: grp.group }))
+                      ),
+                      { value: 'Other', label: 'Other (Specify Custom Source)...', badge: 'Custom' }
+                    ]}
+                  />
                   {!ALL_PRESET_SOURCES.includes(editingLead.source || '') && (
                     <input
                       type="text"
@@ -2753,38 +3177,105 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Next Follow-up Date</label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Next Follow-up Date"
                     value={editingLead.nextFollowUp ? editingLead.nextFollowUp.split('T')[0] : ''}
-                    onChange={(e) => setEditingLead({ ...editingLead, nextFollowUp: e.target.value })}
+                    onChange={(val) => setEditingLead({ ...editingLead, nextFollowUp: val })}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Product Category</label>
+                  <CustomSelect
+                    ariaLabel="Edit Product Category"
+                    value={editingLead.productCategory || ''}
+                    onChange={(val) => setEditingLead({ ...editingLead, productCategory: (val || undefined) as AgxProductCategory | undefined })}
+                    options={[
+                      { value: '', label: 'Select Category (Optional)' },
+                      ...AGX_PRODUCT_CATEGORIES.map(c => ({ value: c.id, label: c.name }))
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">SOP Discovery Stage</label>
+                  <CustomSelect
+                    ariaLabel="Edit SOP Stage"
+                    value={editingLead.sopStage || 'Prospect Identified'}
+                    onChange={(val) => setEditingLead({ ...editingLead, sopStage: val as LeadStageSop })}
+                    options={LEAD_STAGES_SOP.map(s => ({ value: s.stage, label: `${s.stepNumber}. ${s.stage}` }))}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Budget Range</label>
+                  <CustomSelect
+                    ariaLabel="Edit Budget Range"
+                    value={editingLead.budgetRange || CLIENT_BUDGET_OPTIONS[0]}
+                    onChange={(val) => setEditingLead({ ...editingLead, budgetRange: val })}
+                    options={CLIENT_BUDGET_OPTIONS.map(b => ({ value: b, label: b }))}
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Current Process</label>
+                  <input
+                    type="text"
+                    value={editingLead.currentProcess || ''}
+                    onChange={(e) => setEditingLead({ ...editingLead, currentProcess: e.target.value })}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
                   />
                 </div>
               </div>
 
               <div>
+                <label className="block font-bold text-gray-700 mb-1">Core Problem Identified</label>
+                <input
+                  type="text"
+                  value={editingLead.problemIdentified || ''}
+                  onChange={(e) => setEditingLead({ ...editingLead, problemIdentified: e.target.value })}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                />
+              </div>
+
+              <div>
                 <label className="block font-bold text-gray-700 mb-1">Attributed Partner</label>
-                <select
+                <CustomSelect
+                  ariaLabel="Attributed Partner"
                   value={editingLead.partnerId || ''}
-                  onChange={(e) => {
-                    const pId = e.target.value;
+                  onChange={(pId) => {
                     const matched = partners.find(p => p.id === pId);
                     setEditingLead({
                       ...editingLead,
                       partnerId: matched?.id || undefined,
                       partnerName: matched?.name || undefined,
-                      partnerCode: matched?.referralCode || undefined
+                      partnerCode: matched?.referralCode || undefined,
+                      source: matched
+                        ? `Partner Referral (${matched.name})`
+                        : (editingLead.source?.startsWith('Partner Referral') ? 'Inbound Website' : editingLead.source)
                     });
                   }}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black text-xs"
-                >
-                  <option value="">No Partner Attribution (Direct Lead)</option>
-                  {partners.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.referralCode}) — {Math.round((p.commissionRate >= 1 ? p.commissionRate : p.commissionRate * 100))}% Tier
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: 'No Partner Attribution (Direct Lead)' },
+                    ...partners.map(p => ({
+                      value: p.id,
+                      label: `${p.name} (${p.referralCode}) — ${Math.round((p.commissionRate >= 1 ? p.commissionRate : p.commissionRate * 100))}% Tier`
+                    }))
+                  ]}
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Notes &amp; Requirements</label>
+                <textarea
+                  rows={2}
+                  value={editingLead.notes || ''}
+                  onChange={(e) => setEditingLead({ ...editingLead, notes: e.target.value })}
+                  placeholder="Key context or deliverables mentioned..."
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                />
               </div>
 
               <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
@@ -2804,12 +3295,28 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
+
+      {/* Bulk Delete Leads Confirmation */}
+      <ConfirmDialog
+        isOpen={isBulkDeleteOpen}
+        onClose={() => setIsBulkDeleteOpen(false)}
+        onConfirm={confirmBulkDelete}
+        tone="danger"
+        title={`Move ${selectedLeadIds.length} Lead(s) to Trash?`}
+        description="Selected lead opportunities will be moved to Trash. You can restore or review them later."
+        confirmLabel="Move to Trash"
+      />
 
       {/* Row 9: Delete Lead Confirmation Modal */}
       {leadToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(leadToDelete)}
+          onClose={() => setLeadToDelete(null)}
+          titleId="delete-lead-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
@@ -2818,18 +3325,20 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
             <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-3">
               <Trash2 size={24} />
             </div>
-            <h3 className="font-extrabold text-base text-gray-900 mb-1">Delete Lead Opportunity?</h3>
+            <h3 id="delete-lead-modal-title" className="font-extrabold text-base text-gray-900 mb-1">Delete Lead Opportunity?</h3>
             <p className="text-xs text-gray-500 mb-5">
               Are you sure you want to delete <strong>{leadToDelete.company || leadToDelete.name}</strong>? This action cannot be undone.
             </p>
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => setLeadToDelete(null)}
                 className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleConfirmDelete}
                 className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer"
               >
@@ -2837,30 +3346,37 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </button>
             </div>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Workflow Shortcut Modal 1: Create Task for Lead */}
       {leadTaskModalLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(leadTaskModalLead)}
+          onClose={() => setLeadTaskModalLead(null)}
+          titleId="lead-task-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold">
+                <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold shrink-0">
                   <CheckSquare size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-gray-900 leading-tight">Create Task for Opportunity</h3>
+                  <h3 id="lead-task-modal-title" className="font-extrabold text-base text-gray-900 leading-tight">Create Task for Opportunity</h3>
                   <p className="text-[11px] text-gray-400">Attached to {leadTaskModalLead.company || leadTaskModalLead.name}</p>
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close modal"
                 onClick={() => setLeadTaskModalLead(null)}
-                className="p-1.5 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                className="p-1.5 text-gray-400 hover:text-black rounded-lg hover:bg-gray-100 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -2882,41 +3398,35 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Assigned Staff</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Assigned Staff"
                     value={leadTaskForm.assignedTo}
-                    onChange={(e) => setLeadTaskForm({ ...leadTaskForm, assignedTo: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value={currentUser?.fullName || 'AGX Team'}>{currentUser?.fullName || 'Current User'} (Me)</option>
-                    {teamMembers.map(m => (
-                      <option key={m.id} value={m.fullName}>{m.fullName} ({m.role})</option>
-                    ))}
-                  </select>
+                    onChange={(val) => setLeadTaskForm({ ...leadTaskForm, assignedTo: val })}
+                    options={[
+                      { value: currentUser?.fullName || 'AGX Team', label: `${currentUser?.fullName || 'Current User'} (Me)` },
+                      ...teamMembers.map(m => ({ value: m.fullName, label: `${m.fullName} (${m.role})` }))
+                    ]}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Priority</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Task Priority"
                     value={leadTaskForm.priority}
-                    onChange={(e) => setLeadTaskForm({ ...leadTaskForm, priority: e.target.value as Priority })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="Low">Low</option>
-                    <option value="Medium">Medium</option>
-                    <option value="High">High</option>
-                    <option value="Urgent">Urgent</option>
-                  </select>
+                    onChange={(val) => setLeadTaskForm({ ...leadTaskForm, priority: val as Priority })}
+                    options={['Low', 'Medium', 'High', 'Urgent']}
+                  />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Target Due Date</label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Target Due Date"
                     required
                     value={leadTaskForm.dueDate}
-                    onChange={(e) => setLeadTaskForm({ ...leadTaskForm, dueDate: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                    onChange={(val) => setLeadTaskForm({ ...leadTaskForm, dueDate: val })}
                   />
                 </div>
                 <div>
@@ -2933,7 +3443,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
 
               <div>
-                <label className="block font-bold text-gray-700 mb-1">Description & Acceptance Criteria</label>
+                <label className="block font-bold text-gray-700 mb-1">Description &amp; Acceptance Criteria</label>
                 <textarea
                   rows={3}
                   value={leadTaskForm.description}
@@ -2960,30 +3470,37 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Workflow Shortcut Modal 2: Schedule Event for Lead */}
       {leadEventModalLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(leadEventModalLead)}
+          onClose={() => setLeadEventModalLead(null)}
+          titleId="lead-event-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold">
+                <div className="w-9 h-9 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold shrink-0">
                   <Calendar size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-gray-900 leading-tight">Schedule Calendar Event</h3>
+                  <h3 id="lead-event-modal-title" className="font-extrabold text-base text-gray-900 leading-tight">Schedule Calendar Event</h3>
                   <p className="text-[11px] text-gray-400">Attached to {leadEventModalLead.company || leadEventModalLead.name}</p>
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close modal"
                 onClick={() => setLeadEventModalLead(null)}
-                className="p-1.5 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                className="p-1.5 text-gray-400 hover:text-black rounded-lg hover:bg-gray-100 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -3005,16 +3522,12 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Event Type</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Event Type"
                     value={leadEventForm.eventType}
-                    onChange={(e) => setLeadEventForm({ ...leadEventForm, eventType: e.target.value as CalendarEventType })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="Meeting">Meeting</option>
-                    <option value="Client Follow-up">Client Follow-up</option>
-                    <option value="Project Deadline">Project Deadline</option>
-                    <option value="Payment Reminder">Payment Reminder</option>
-                  </select>
+                    onChange={(val) => setLeadEventForm({ ...leadEventForm, eventType: val as CalendarEventType })}
+                    options={['Meeting', 'Client Follow-up', 'Project Deadline', 'Payment Reminder']}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Location / Video Link</label>
@@ -3030,13 +3543,13 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Date & Time *</label>
-                  <input
-                    type="datetime-local"
+                  <label className="block font-bold text-gray-700 mb-1">Date &amp; Time *</label>
+                  <CustomDatePicker
+                    ariaLabel="Date and Time"
+                    mode="datetime"
                     required
                     value={leadEventForm.startTime}
-                    onChange={(e) => setLeadEventForm({ ...leadEventForm, startTime: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                    onChange={(val) => setLeadEventForm({ ...leadEventForm, startTime: val })}
                   />
                 </div>
                 <div>
@@ -3052,9 +3565,9 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
 
               <div>
-                <label className="block font-bold text-gray-700 mb-1">Agenda & Meeting Notes</label>
+                <label className="block font-bold text-gray-700 mb-1">Agenda &amp; Meeting Notes</label>
                 <textarea
-                  rows={2.5}
+                  rows={3}
                   value={leadEventForm.notes}
                   onChange={(e) => setLeadEventForm({ ...leadEventForm, notes: e.target.value })}
                   placeholder="Key discussion points, agenda, or action deliverables..."
@@ -3071,7 +3584,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
                   className="w-4 h-4 rounded text-purple-600 cursor-pointer"
                 />
                 <label htmlFor="leadEventUpdateFollowUp" className="text-xs font-semibold text-purple-900 cursor-pointer">
-                  Sync & set as the lead's <strong>Next Target Follow-Up</strong> date
+                  Sync &amp; set as the lead's <strong>Next Target Follow-Up</strong> date
                 </label>
               </div>
 
@@ -3092,30 +3605,37 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Workflow Shortcut Modal 3: Generate Proposal for Lead */}
       {leadProposalModalLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <NativeModal
+          isOpen={Boolean(leadProposalModalLead)}
+          onClose={() => setLeadProposalModalLead(null)}
+          titleId="lead-proposal-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+            className="bg-white rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto crm-scrollbar"
           >
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold shrink-0">
                   <FileText size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-gray-900 leading-tight">Generate Commercial Proposal</h3>
+                  <h3 id="lead-proposal-modal-title" className="font-extrabold text-base text-gray-900 leading-tight">Generate Commercial Proposal</h3>
                   <p className="text-[11px] text-gray-400">Attached to {leadProposalModalLead.company || leadProposalModalLead.name}</p>
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close modal"
                 onClick={() => setLeadProposalModalLead(null)}
-                className="p-1.5 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                className="p-1.5 text-gray-400 hover:text-black rounded-lg hover:bg-gray-100 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -3137,17 +3657,12 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Agreement Type</label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Agreement Type"
                     value={leadProposalForm.agreementType}
-                    onChange={(e) => setLeadProposalForm({ ...leadProposalForm, agreementType: e.target.value as AgreementType })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black"
-                  >
-                    <option value="Proposal">Proposal</option>
-                    <option value="Statement of Work">Statement of Work</option>
-                    <option value="NDA">NDA</option>
-                    <option value="Master Service Agreement">Master Service Agreement</option>
-                    <option value="Retainer">Retainer</option>
-                  </select>
+                    onChange={(val) => setLeadProposalForm({ ...leadProposalForm, agreementType: val as AgreementType })}
+                    options={['Proposal', 'Statement of Work', 'NDA', 'Master Service Agreement', 'Retainer']}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Commercial Value (₹) *</label>
@@ -3164,12 +3679,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
 
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Validity / Expiry Date</label>
-                <input
-                  type="date"
+                <CustomDatePicker
+                  ariaLabel="Validity / Expiry Date"
                   required
                   value={leadProposalForm.expiryDate}
-                  onChange={(e) => setLeadProposalForm({ ...leadProposalForm, expiryDate: e.target.value })}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+                  onChange={(val) => setLeadProposalForm({ ...leadProposalForm, expiryDate: val })}
                 />
               </div>
 
@@ -3203,7 +3717,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
               </div>
             </form>
           </motion.div>
-        </div>
+        </NativeModal>
       )}
 
       {/* Quotation Preview Modal */}
@@ -3235,6 +3749,34 @@ export const LeadsView: React.FC<LeadsViewProps> = ({ store, onNavigate, initial
         onClose={() => setLeadQuotationModalLead(null)}
         store={store}
         initialLeadId={leadQuotationModalLead?.id}
+      />
+
+      <CsvImportModal
+        isOpen={isCsvImportOpen}
+        onClose={() => setIsCsvImportOpen(false)}
+        entityType="leads"
+        existingRecords={leads.map(l => ({ email: l.email, phone: l.phone, company: l.company, name: l.name }))}
+        onImportRows={async (rows) => {
+          for (const r of rows) {
+            await addLead({
+              name: r.name || r.company || 'Imported Lead',
+              company: r.company || r.name || 'Prospect',
+              email: r.email || '',
+              phone: r.phone || '',
+              whatsapp: r.phone || '',
+              location: r.location || '',
+              interestedService: r.interestedService || 'AI Automation',
+              estimatedDealValue: Number(r.estimatedDealValue) || 0,
+              probability: 20,
+              source: r.source || 'CSV Import',
+              assignedTo: currentUser?.fullName || 'AGX Team',
+              priority: 'Medium',
+              status: 'NEW',
+              notes: r.notes || ''
+            });
+          }
+          toast.success('Leads Imported', `${rows.length} lead(s) added to pipeline.`);
+        }}
       />
     </div>
   );

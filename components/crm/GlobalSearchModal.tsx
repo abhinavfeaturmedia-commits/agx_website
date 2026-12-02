@@ -1,9 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Search, X, Users, Briefcase, CheckSquare, IndianRupee, Key, FileText, ArrowRight, UserCheck, Shield, Globe, AlertTriangle, Tag } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { motion } from 'motion/react';
+import {
+  Search, X, Users, Briefcase, CheckSquare, IndianRupee, Key, FileText,
+  UserCheck, Shield, Globe, AlertTriangle, Tag, Trash2, Plus, ArrowRight, CornerDownLeft
+} from 'lucide-react';
 import { BorderBeam } from 'border-beam';
 import { ThinkingOrb } from 'thinking-orbs';
-import { Lead, Client, Project, Task, Invoice, CredentialVaultItem, Agreement, DocumentItem, UserProfile, Partner, ProjectIssue, Quotation } from '../../types/crm';
+import {
+  Lead, Client, Project, Task, Invoice, CredentialVaultItem, Agreement,
+  DocumentItem, UserProfile, Partner, ProjectIssue, Quotation,
+  CrmModuleKey, hasActionPermission
+} from '../../types/crm';
+import { NativeModal } from '../ui/NativeModal';
 
 interface GlobalSearchModalProps {
   isOpen: boolean;
@@ -20,8 +28,18 @@ interface GlobalSearchModalProps {
   partners?: Partner[];
   issues?: ProjectIssue[];
   quotations?: Quotation[];
-  currentUser?: UserProfile;
+  currentUser?: UserProfile | null;
   onNavigate: (route: string, entityId?: string) => void;
+}
+
+interface PaletteEntry {
+  uid: string;
+  group: string;
+  route: string;
+  entityId?: string;
+  title: string;
+  subtitle: string;
+  badge?: string;
 }
 
 export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
@@ -43,14 +61,24 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   onNavigate
 }) => {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  // Reset search query & keyboard cursor whenever modal closes
+  useEffect(() => {
+    if (!isOpen) {
+      setQuery('');
+      setActiveIndex(0);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        if (isOpen) onClose();
+        onClose();
       }
-      if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape') {
         onClose();
       }
     };
@@ -58,397 +86,407 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
+  const canView = (mod: CrmModuleKey): boolean => {
+    if (!currentUser) return false;
+    return hasActionPermission(currentUser.permissions, currentUser.role, mod, 'view');
+  };
+
+  const canCreate = (mod: CrmModuleKey): boolean => {
+    if (!currentUser) return false;
+    return hasActionPermission(currentUser.permissions, currentUser.role, mod, 'create');
+  };
+
+  const quickCommands: PaletteEntry[] = useMemo(() => {
+    const cmds: PaletteEntry[] = [];
+    if (canCreate('leads')) cmds.push({ uid: 'cmd:lead', group: 'Quick Commands', route: 'leads', entityId: 'new', title: '/new-lead — Create New Lead', subtitle: 'Open lead intake form', badge: '+ Lead' });
+    if (canCreate('clients')) cmds.push({ uid: 'cmd:client', group: 'Quick Commands', route: 'clients', entityId: 'new', title: '/new-client — Add Client 360', subtitle: 'Provision client company account', badge: '+ Client' });
+    if (canCreate('projects')) cmds.push({ uid: 'cmd:project', group: 'Quick Commands', route: 'projects', entityId: 'new', title: '/new-project — Start New Project', subtitle: 'Create project & client portal', badge: '+ Project' });
+    if (canCreate('tasks')) cmds.push({ uid: 'cmd:task', group: 'Quick Commands', route: 'tasks', entityId: 'new', title: '/new-task — Create Sprint Task', subtitle: 'Add deliverable to Sprints board', badge: '+ Task' });
+    if (canCreate('finance')) cmds.push({ uid: 'cmd:invoice', group: 'Quick Commands', route: 'finance', entityId: 'new', title: '/new-invoice — Issue Tax Invoice', subtitle: 'Launch GST / multi-currency invoice builder', badge: '+ Invoice' });
+    if (canView('finance')) cmds.push({ uid: 'cmd:quote', group: 'Quick Commands', route: 'finance', entityId: 'new-quotation', title: '/new-quote — Create Quotation', subtitle: 'Draft commercial proposal', badge: '+ Quote' });
+    cmds.push({ uid: 'cmd:trash', group: 'Quick Commands', route: 'trash', title: '/trash — Open Trash & Recycle Bin', subtitle: 'Restore soft-deleted CRM items', badge: 'Trash' });
+    if (canView('settings')) cmds.push({ uid: 'cmd:settings', group: 'Quick Commands', route: 'settings', title: '/settings — Team RBAC & 2FA Security', subtitle: 'Manage permissions, 2FA & Company billing', badge: 'Settings' });
+    return cmds;
+  }, [currentUser]);
+
+  const rawTrimmed = query.trim();
+  const isSlashMode = rawTrimmed.startsWith('/');
+  const q = (isSlashMode ? rawTrimmed.slice(1) : rawTrimmed).toLowerCase();
+
+  const matchesText = (...fields: Array<string | number | undefined | null>) =>
+    Boolean(q) && fields.some((f) => f !== undefined && f !== null && String(f).toLowerCase().includes(q));
+
+  const flatResults = useMemo<PaletteEntry[]>(() => {
+    const entries: PaletteEntry[] = [];
+
+    if (!rawTrimmed || isSlashMode) {
+      const cmdMatches = quickCommands.filter((c) => !q || c.title.toLowerCase().includes(q) || c.subtitle.toLowerCase().includes(q));
+      entries.push(...cmdMatches);
+      if (isSlashMode || !rawTrimmed) return entries;
+    }
+
+    if (canView('leads')) {
+      leads
+        .filter((l) => matchesText(l.name, l.company, l.email, l.phone, l.interestedService, l.notes, l.location))
+        .slice(0, 4)
+        .forEach((l) => entries.push({
+          uid: `lead:${l.id}`,
+          group: 'Leads',
+          route: 'leads',
+          entityId: l.id,
+          title: `${l.name} • ${l.company || 'Prospect'}`,
+          subtitle: `${l.interestedService}${l.email ? ` • ${l.email}` : ''}${l.phone ? ` • ${l.phone}` : ''}`,
+          badge: l.status
+        }));
+    }
+
+    if (canView('clients')) {
+      clients
+        .filter((c) => matchesText(c.company, c.name, c.email, c.phone, c.gstTaxId, c.industry, c.notes))
+        .slice(0, 4)
+        .forEach((c) => entries.push({
+          uid: `client:${c.id}`,
+          group: 'Clients',
+          route: 'clients',
+          entityId: c.id,
+          title: c.company || c.name,
+          subtitle: `${c.name}${c.gstTaxId ? ` • GSTIN: ${c.gstTaxId}` : ''}${c.email ? ` • ${c.email}` : ''}`,
+          badge: c.status
+        }));
+    }
+
+    if (canView('projects')) {
+      projects
+        .filter((p) => matchesText(p.name, p.clientName, p.serviceType, p.description, p.portalToken))
+        .slice(0, 4)
+        .forEach((p) => entries.push({
+          uid: `project:${p.id}`,
+          group: 'Projects',
+          route: 'projects',
+          entityId: p.id,
+          title: p.name,
+          subtitle: `${p.clientName} • ${p.serviceType}`,
+          badge: p.status
+        }));
+    }
+
+    if (canView('tasks')) {
+      tasks
+        .filter((t) => matchesText(t.title, t.projectName, t.assignedTo, t.description))
+        .slice(0, 4)
+        .forEach((t) => entries.push({
+          uid: `task:${t.id}`,
+          group: 'Tasks',
+          route: 'tasks',
+          entityId: t.id,
+          title: t.title,
+          subtitle: `${t.projectName || 'Sprint'} • Assigned: ${t.assignedTo}`,
+          badge: t.status
+        }));
+    }
+
+    if (canView('finance')) {
+      invoices
+        .filter((inv) => matchesText(inv.invoiceNumber, inv.clientName, inv.clientGstin, inv.clientEmail, inv.notes))
+        .slice(0, 4)
+        .forEach((inv) => entries.push({
+          uid: `invoice:${inv.id}`,
+          group: 'Invoices',
+          route: 'finance',
+          entityId: inv.id,
+          title: `${inv.invoiceNumber} • ${inv.clientName}`,
+          subtitle: `${inv.currency || 'INR'} ${inv.total.toLocaleString()} • Due ${inv.dueDate}`,
+          badge: inv.status
+        }));
+
+      quotations
+        .filter((qt) => matchesText(qt.quotationNumber, qt.clientName, qt.recipientName, qt.companyName, qt.serviceTitle, qt.clientEmail))
+        .slice(0, 3)
+        .forEach((qt) => entries.push({
+          uid: `quote:${qt.id}`,
+          group: 'Quotations',
+          route: 'finance',
+          entityId: `quote:${qt.id}`,
+          title: `${qt.quotationNumber} • ${qt.companyName || qt.recipientName || qt.clientName}`,
+          subtitle: `${qt.serviceTitle || 'Proposal'} • ${qt.currency || 'INR'} ${qt.total.toLocaleString()}`,
+          badge: qt.status
+        }));
+    }
+
+    if (canView('issues')) {
+      issues
+        .filter((iss) => matchesText(iss.ticketNumber, iss.title, iss.reporterName, iss.reporterEmail, iss.projectName, iss.description))
+        .slice(0, 3)
+        .forEach((iss) => entries.push({
+          uid: `issue:${iss.id}`,
+          group: 'QA Tickets',
+          route: 'issues',
+          entityId: iss.id,
+          title: `[${iss.ticketNumber}] ${iss.title}`,
+          subtitle: `${iss.projectName} • ${iss.reporterName}`,
+          badge: iss.status
+        }));
+    }
+
+    if (canView('documents')) {
+      agreements
+        .filter((a) => matchesText(a.name, a.clientName, a.agreementType))
+        .slice(0, 3)
+        .forEach((a) => entries.push({
+          uid: `agr:${a.id}`,
+          group: 'Agreements & Docs',
+          route: 'documents',
+          entityId: a.id,
+          title: a.name,
+          subtitle: `${a.clientName} • ${a.agreementType}`,
+          badge: a.status
+        }));
+      documents
+        .filter((d) => matchesText(d.title, d.clientName, d.docType))
+        .slice(0, 3)
+        .forEach((d) => entries.push({
+          uid: `doc:${d.id}`,
+          group: 'Agreements & Docs',
+          route: 'documents',
+          entityId: d.id,
+          title: d.title,
+          subtitle: `${d.docType}${d.clientName ? ` • ${d.clientName}` : ''}`,
+          badge: 'Doc'
+        }));
+    }
+
+    if (canView('partners')) {
+      partners
+        .filter((p) => matchesText(p.name, p.company, p.email, p.phone, p.referralCode))
+        .slice(0, 3)
+        .forEach((p) => entries.push({
+          uid: `partner:${p.id}`,
+          group: 'Partners',
+          route: 'partners',
+          entityId: p.id,
+          title: `${p.name} • ${p.company || 'Partner'}`,
+          subtitle: `Code: ${p.referralCode}${p.email ? ` • ${p.email}` : ''}`,
+          badge: p.status
+        }));
+    }
+
+    if (canView('vault')) {
+      credentials
+        .filter((c) => matchesText(c.platformName, c.clientName, c.username, c.environment, c.notes))
+        .slice(0, 3)
+        .forEach((c) => entries.push({
+          uid: `vault:${c.id}`,
+          group: 'Vault',
+          route: 'vault',
+          entityId: c.id,
+          title: c.platformName,
+          subtitle: `${c.clientName || 'Workspace'}${c.username ? ` • ${c.username}` : ''}`,
+          badge: c.environment || 'Vault'
+        }));
+    }
+
+    if (canView('settings')) {
+      teamMembers
+        .filter((m) => matchesText(m.fullName, m.email, m.role, m.department, m.phone))
+        .slice(0, 3)
+        .forEach((m) => entries.push({
+          uid: `staff:${m.id}`,
+          group: 'Staff',
+          route: 'settings',
+          entityId: m.id,
+          title: m.fullName,
+          subtitle: `${m.email} • ${m.department || 'General'}`,
+          badge: m.role
+        }));
+    }
+
+    return entries;
+  }, [rawTrimmed, isSlashMode, q, quickCommands, leads, clients, projects, tasks, invoices, quotations, issues, agreements, documents, partners, credentials, teamMembers, currentUser]);
+
+  useEffect(() => {
+    if (activeIndex >= flatResults.length) {
+      setActiveIndex(0);
+    }
+  }, [flatResults.length, activeIndex]);
+
   if (!isOpen) return null;
-
-  const q = query.toLowerCase().trim();
-
-  // Role-based visibility gates
-  const canAccessFinance = !currentUser || ['Super Admin', 'Admin', 'Finance Lead'].includes(currentUser.role);
-  const canAccessVault = !currentUser || ['Super Admin', 'Admin', 'DevOps / Infra'].includes(currentUser.role);
-
-  const filteredLeads = q ? leads.filter(l => l.name.toLowerCase().includes(q) || l.company.toLowerCase().includes(q) || l.interestedService.toLowerCase().includes(q)).slice(0, 3) : [];
-  const filteredClients = q ? clients.filter(c => c.company.toLowerCase().includes(q) || c.name.toLowerCase().includes(q) || (c.industry && c.industry.toLowerCase().includes(q))).slice(0, 3) : [];
-  const filteredProjects = q ? projects.filter(p => p.name.toLowerCase().includes(q) || p.clientName.toLowerCase().includes(q) || p.serviceType.toLowerCase().includes(q)).slice(0, 3) : [];
-  const filteredTasks = q ? tasks.filter(t => t.title.toLowerCase().includes(q) || (t.projectName && t.projectName.toLowerCase().includes(q))).slice(0, 3) : [];
-  const filteredIssues = q ? issues.filter(iss => iss.ticketNumber.toLowerCase().includes(q) || iss.title.toLowerCase().includes(q) || iss.reporterName.toLowerCase().includes(q) || iss.projectName.toLowerCase().includes(q)).slice(0, 3) : [];
-  const filteredPartners = q ? partners.filter(p => p.name.toLowerCase().includes(q) || p.referralCode.toLowerCase().includes(q) || (p.company && p.company.toLowerCase().includes(q))).slice(0, 3) : [];
-  const filteredInvoices = (q && canAccessFinance) ? invoices.filter(i => i.invoiceNumber.toLowerCase().includes(q) || i.clientName.toLowerCase().includes(q)).slice(0, 3) : [];
-  const filteredQuotations = (q && canAccessFinance && quotations) ? quotations.filter(quote =>
-    (quote.quotationNumber && quote.quotationNumber.toLowerCase().includes(q)) ||
-    (quote.clientName && quote.clientName.toLowerCase().includes(q)) ||
-    (quote.recipientName && quote.recipientName.toLowerCase().includes(q)) ||
-    (quote.companyName && quote.companyName.toLowerCase().includes(q)) ||
-    (quote.serviceTitle && quote.serviceTitle.toLowerCase().includes(q)) ||
-    (quote.projectName && quote.projectName.toLowerCase().includes(q))
-  ).slice(0, 3) : [];
-  const filteredCredentials = (q && canAccessVault) ? credentials.filter(c => c.platformName.toLowerCase().includes(q) || (c.clientName && c.clientName.toLowerCase().includes(q))).slice(0, 3) : [];
-  const filteredAgreements = (q && canAccessFinance) ? agreements.filter(a => a.name.toLowerCase().includes(q) || a.clientName.toLowerCase().includes(q) || a.agreementType.toLowerCase().includes(q)).slice(0, 3) : [];
-  const filteredDocuments = q ? documents.filter(d => d.title.toLowerCase().includes(q) || (d.clientName && d.clientName.toLowerCase().includes(q)) || d.docType.toLowerCase().includes(q)).slice(0, 3) : [];
-  const filteredStaff = q ? teamMembers.filter(m => m.fullName.toLowerCase().includes(q) || m.email.toLowerCase().includes(q) || m.role.toLowerCase().includes(q)).slice(0, 3) : [];
-
-  const totalResults = filteredLeads.length + filteredClients.length + filteredProjects.length + filteredTasks.length + filteredIssues.length + filteredPartners.length + filteredInvoices.length + filteredQuotations.length + filteredCredentials.length + filteredAgreements.length + filteredDocuments.length + filteredStaff.length;
 
   const handleSelect = (route: string, entityId?: string) => {
     onNavigate(route, entityId);
     onClose();
   };
 
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (flatResults.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % flatResults.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + flatResults.length) % flatResults.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = flatResults[activeIndex] || flatResults[0];
+      if (target) handleSelect(target.route, target.entityId);
+    }
+  };
+
+  const grouped = flatResults.reduce<Record<string, Array<PaletteEntry & { flatIdx: number }>>>((acc, entry, idx) => {
+    if (!acc[entry.group]) acc[entry.group] = [];
+    acc[entry.group].push({ ...entry, flatIdx: idx });
+    return acc;
+  }, {});
+
+  const groupIcon = (group: string) => {
+    switch (group) {
+      case 'Quick Commands': return <Plus size={13} className="text-[#CCFF00]" />;
+      case 'Leads': return <UserCheck size={13} className="text-amber-400" />;
+      case 'Clients': return <Users size={13} className="text-blue-400" />;
+      case 'Projects': return <Briefcase size={13} className="text-indigo-400" />;
+      case 'Tasks': return <CheckSquare size={13} className="text-emerald-400" />;
+      case 'Invoices': return <IndianRupee size={13} className="text-[#CCFF00]" />;
+      case 'Quotations': return <Tag size={13} className="text-sky-400" />;
+      case 'QA Tickets': return <AlertTriangle size={13} className="text-rose-400" />;
+      case 'Agreements & Docs': return <FileText size={13} className="text-purple-400" />;
+      case 'Partners': return <Globe size={13} className="text-pink-400" />;
+      case 'Vault': return <Key size={13} className="text-orange-400" />;
+      case 'Staff': return <Shield size={13} className="text-teal-400" />;
+      default: return <Search size={13} className="text-gray-400" />;
+    }
+  };
+
   return (
-    <AnimatePresence>
-      <div className="crm-theme fixed inset-0 z-50 flex items-start justify-center pt-20 px-4 bg-black/70 backdrop-blur-md">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: -12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: -12 }}
-          transition={{ type: 'spring', damping: 26, stiffness: 360 }}
-          className="w-full max-w-2xl bg-[#121620]/95 backdrop-blur-xl border border-white/10 rounded-3xl shadow-2xl overflow-hidden relative"
-        >
-          {/* Input Header */}
-          <BorderBeam size="line" active={Boolean(query)} colorVariant="mono" strength={0.8}>
-            <div className="relative flex items-center border-b border-white/10 px-5 py-4">
-              <Search size={20} className="text-[#CCFF00] mr-3 shrink-0" />
-              <input
-                autoFocus
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search leads, clients, projects, tasks, invoices, credentials..."
-                className="w-full bg-transparent text-white placeholder-white/40 text-base outline-none"
-              />
-              {query && (
-                <div className="flex items-center gap-2 mr-2">
-                  <ThinkingOrb state="searching" size={20} theme="dark" aria-label="Scanning CRM indices" />
-                  <button onClick={() => setQuery('')} className="p-1 text-white/40 hover:text-white btn-press">
-                    <X size={16} />
-                  </button>
-                </div>
-              )}
-              <kbd className="hidden sm:inline-block px-2 py-0.5 text-[10px] font-mono text-white/40 bg-white/5 border border-white/10 rounded">ESC</kbd>
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      align="top"
+      ariaLabel="Global CRM Command Palette"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-md"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: -12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: -12 }}
+        transition={{ type: 'spring', damping: 26, stiffness: 360 }}
+        className="crm-theme w-full max-w-2xl bg-[#121620]/95 backdrop-blur-xl border border-white/10 rounded-3xl shadow-2xl overflow-hidden relative mt-8 sm:mt-14"
+      >
+        {/* Command Input Header */}
+        <BorderBeam size="line" active={Boolean(query)} colorVariant="mono" strength={0.8}>
+          <div className="relative flex items-center border-b border-white/10 px-4 sm:px-5 py-3.5 sm:py-4">
+            <Search size={20} className="text-[#CCFF00] mr-3 shrink-0" />
+            <input
+              autoFocus
+              type="text"
+              aria-label="Search records or type / for quick commands"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIndex(0);
+              }}
+              onKeyDown={handleInputKeyDown}
+              placeholder="Search name, email, phone, GSTIN, invoice #, or type / for actions..."
+              className="w-full bg-transparent text-white placeholder-white/40 text-sm sm:text-base outline-none"
+            />
+            {query && (
+              <div className="flex items-center gap-2 mr-2">
+                <ThinkingOrb state="searching" size={20} theme="dark" aria-label="Scanning CRM indices" />
+                <button
+                  type="button"
+                  aria-label="Clear search query"
+                  onClick={() => setQuery('')}
+                  className="p-1 text-white/40 hover:text-white btn-press cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
+            <kbd className="hidden sm:inline-block px-2 py-0.5 text-[10px] font-mono text-white/40 bg-white/5 border border-white/10 rounded">ESC</kbd>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close search"
+              className="sm:hidden p-1.5 text-white/50 hover:text-white rounded-lg hover:bg-white/10 ml-1 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </BorderBeam>
+
+        {/* Results / Commands List */}
+        <div className="max-h-[60dvh] overflow-y-auto crm-scrollbar p-4 space-y-4">
+          {flatResults.length === 0 ? (
+            <div className="py-12 text-center text-white/40">
+              <p className="text-sm font-medium">No results found for &ldquo;{query}&rdquo;</p>
+              <p className="text-xs mt-1 text-white/30">Search emails, phone numbers, GSTINs, invoice #s, or type `/` for quick commands.</p>
             </div>
-          </BorderBeam>
-
-          {/* Results List */}
-          <div className="max-h-[60vh] overflow-y-auto crm-scrollbar p-4 space-y-4">
-            {!query && (
-              <div className="py-12 text-center text-white/40">
-                <Search size={36} className="mx-auto mb-3 opacity-30 text-[#CCFF00]" />
-                <p className="text-sm font-medium">Type anything to search across the entire AGX CRM</p>
-                <div className="flex justify-center gap-2 mt-3 text-xs text-white/30">
-                  <span className="px-2 py-1 rounded bg-white/5">Leads</span>
-                  <span className="px-2 py-1 rounded bg-white/5">Clients</span>
-                  <span className="px-2 py-1 rounded bg-white/5">Projects</span>
-                  <span className="px-2 py-1 rounded bg-white/5">Invoices</span>
-                  <span className="px-2 py-1 rounded bg-white/5">Vault</span>
-                </div>
-              </div>
-            )}
-
-            {query && totalResults === 0 && (
-              <div className="py-12 text-center text-white/40">
-                <p className="text-sm font-medium">No results found for "{query}"</p>
-                <p className="text-xs mt-1 text-white/30">Try checking spelling or search by company or service.</p>
-              </div>
-            )}
-
-            {/* Leads */}
-            {filteredLeads.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <UserCheck size={13} className="text-amber-400" /> Leads
-                </div>
-                <div className="space-y-1">
-                  {filteredLeads.map(l => (
-                    <div
-                      key={l.id}
-                      onClick={() => handleSelect('leads', l.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
+          ) : (
+            Object.entries(grouped).map(([groupName, items]) => (
+              <div key={groupName}>
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-white/45 mb-2 px-2">
+                  <span className="flex items-center gap-1.5">
+                    {groupIcon(groupName)} {groupName}
+                  </span>
+                  {items[0] && groupName !== 'Quick Commands' && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect(items[0].route)}
+                      className="text-[10px] text-[#CCFF00] hover:underline flex items-center gap-0.5 cursor-pointer"
                     >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{l.name} • {l.company}</div>
-                        <div className="text-xs text-white/50">{l.interestedService} • ₹{l.estimatedDealValue.toLocaleString()}</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">{l.status}</span>
-                    </div>
-                  ))}
+                      See all <ArrowRight size={10} />
+                    </button>
+                  )}
                 </div>
-              </div>
-            )}
-
-            {/* Clients */}
-            {filteredClients.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <Users size={13} className="text-blue-400" /> Clients
-                </div>
-                <div className="space-y-1">
-                  {filteredClients.map(c => (
-                    <div
-                      key={c.id}
-                      onClick={() => handleSelect('clients', c.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{c.company}</div>
-                        <div className="text-xs text-white/50">Total Value: ₹{c.totalValue.toLocaleString()} • Mgr: {c.accountManager}</div>
-                      </div>
-                      <ArrowRight size={14} className="text-white/30 group-hover:text-white group-hover:translate-x-0.5 transition-all" />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Projects */}
-            {filteredProjects.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <Briefcase size={13} className="text-purple-400" /> Projects
-                </div>
-                <div className="space-y-1">
-                  {filteredProjects.map(p => (
-                    <div
-                      key={p.id}
-                      onClick={() => handleSelect('projects', p.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{p.name}</div>
-                        <div className="text-xs text-white/50">{p.clientName} • Progress: {p.progress}%</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300">{p.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Tasks */}
-            {filteredTasks.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <CheckSquare size={13} className="text-emerald-400" /> Tasks
-                </div>
-                <div className="space-y-1">
-                  {filteredTasks.map(t => (
-                    <div
-                      key={t.id}
-                      onClick={() => handleSelect('tasks', t.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{t.title}</div>
-                        <div className="text-xs text-white/50">{t.projectName} • Assigned: {t.assignedTo}</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">{t.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Invoices */}
-            {filteredInvoices.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <IndianRupee size={13} className="text-lime-400" /> Invoices
-                </div>
-                <div className="space-y-1">
-                  {filteredInvoices.map(i => (
-                    <div
-                      key={i.id}
-                      onClick={() => handleSelect('finance', i.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{i.invoiceNumber} • {i.clientName}</div>
-                        <div className="text-xs text-white/50">₹{i.total.toLocaleString()} • Due: {i.dueDate}</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-lime-500/20 text-lime-300">{i.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Quotations */}
-            {filteredQuotations.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <FileText size={13} className="text-amber-400" /> Quotations & Estimates
-                </div>
-                <div className="space-y-1">
-                  {filteredQuotations.map(q => (
-                    <div
-                      key={q.id}
-                      onClick={() => handleSelect('finance', `quote:${q.id}`)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">
-                          {q.quotationNumber} • {q.clientName || q.recipientName} {(q.companyName || q.company) ? `(${q.companyName || q.company})` : ''}
+                <div className="space-y-1" role="listbox" aria-label={groupName}>
+                  {items.map((item) => {
+                    const selected = item.flatIdx === activeIndex;
+                    return (
+                      <button
+                        key={item.uid}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onMouseEnter={() => setActiveIndex(item.flatIdx)}
+                        onClick={() => handleSelect(item.route, item.entityId)}
+                        className={`w-full text-left flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-all border ${
+                          selected
+                            ? 'bg-white/10 border-[#CCFF00]/60 shadow-sm'
+                            : 'bg-transparent border-transparent hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="min-w-0 pr-3">
+                          <div className={`text-sm font-medium truncate ${selected ? 'text-[#CCFF00]' : 'text-white'}`}>
+                            {item.title}
+                          </div>
+                          <div className="text-xs text-white/50 truncate">{item.subtitle}</div>
                         </div>
-                        <div className="text-xs text-white/50">{q.serviceTitle || q.title || q.projectName || q.items[0]?.description || 'Commercial Scope'} • ₹{q.total.toLocaleString()} • Valid till: {q.validUntil}</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">{q.status}</span>
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {item.badge && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/10 text-white/80">
+                              {item.badge}
+                            </span>
+                          )}
+                          {selected && <CornerDownLeft size={12} className="text-[#CCFF00]" />}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            )}
+            ))
+          )}
+        </div>
 
-            {/* Credentials */}
-            {filteredCredentials.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <Key size={13} className="text-rose-400" /> Vault Credentials
-                </div>
-                <div className="space-y-1">
-                  {filteredCredentials.map(c => (
-                    <div
-                      key={c.id}
-                      onClick={() => handleSelect('vault', c.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{c.platformName}</div>
-                        <div className="text-xs text-white/50">{c.clientName} • User: {c.username}</div>
-                      </div>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-500/20 text-rose-300">Protected</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Agreements */}
-            {filteredAgreements.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <FileText size={13} className="text-indigo-400" /> Legal Agreements
-                </div>
-                <div className="space-y-1">
-                  {filteredAgreements.map(a => (
-                    <div
-                      key={a.id}
-                      onClick={() => handleSelect('documents', a.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{a.name}</div>
-                        <div className="text-xs text-white/50">{a.clientName} • {a.agreementType}</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">{a.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Documents */}
-            {filteredDocuments.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <FileText size={13} className="text-cyan-400" /> Documents & Specifications
-                </div>
-                <div className="space-y-1">
-                  {filteredDocuments.map(d => (
-                    <div
-                      key={d.id}
-                      onClick={() => handleSelect('documents', d.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{d.title}</div>
-                        <div className="text-xs text-white/50">{d.docType} • {d.clientName || 'Internal'}</div>
-                      </div>
-                      <span className="text-[10px] text-white/40">{d.fileSize || 'File'}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Staff / Team */}
-            {filteredStaff.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <Shield size={13} className="text-teal-400" /> Staff & Team Members
-                </div>
-                <div className="space-y-1">
-                  {filteredStaff.map(m => (
-                    <div
-                      key={m.id}
-                      onClick={() => handleSelect('settings', m.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{m.fullName}</div>
-                        <div className="text-xs text-white/50">{m.email} • {m.department}</div>
-                      </div>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-300">{m.role}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* QA Tickets & Issues */}
-            {filteredIssues.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <AlertTriangle size={13} className="text-amber-400" /> QA Tickets & Issues
-                </div>
-                <div className="space-y-1">
-                  {filteredIssues.map(iss => (
-                    <div
-                      key={iss.id}
-                      onClick={() => handleSelect('issues', iss.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{iss.title}</div>
-                        <div className="text-xs text-white/50">{iss.projectName} • Priority: {iss.priority} • Type: {iss.issueType}</div>
-                      </div>
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                        iss.status === 'RESOLVED' || iss.status === 'CLOSED' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
-                      }`}>{iss.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Channel Partners */}
-            {filteredPartners.length > 0 && (
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-white/40 mb-2 flex items-center gap-1.5 px-2">
-                  <Globe size={13} className="text-pink-400" /> Channel Partners
-                </div>
-                <div className="space-y-1">
-                  {filteredPartners.map(p => (
-                    <div
-                      key={p.id}
-                      onClick={() => handleSelect('partners', p.id)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-white/5 cursor-pointer group transition-colors"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-white group-hover:text-[#CCFF00] transition-colors">{p.name} • {p.company || 'Independent'}</div>
-                        <div className="text-xs text-white/50">Ref Code: <span className="font-mono text-white/80">{p.referralCode}</span> • Commission: {Math.round(p.commissionRate >= 1 ? p.commissionRate : p.commissionRate * 100)}%</div>
-                      </div>
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-pink-500/20 text-pink-300">{p.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="border-t border-white/10 px-5 py-3 bg-black/30 flex items-center justify-between text-xs text-white/40">
-            <span>Navigation: Click or press Enter to view details</span>
-            <span>AGX Universal Indexer</span>
-          </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+        <div className="border-t border-white/10 px-5 py-3 bg-black/30 flex items-center justify-between text-[11px] text-white/45">
+          <span>Use &uarr; / &darr; and Enter &bull; Type / for quick actions</span>
+          <button
+            type="button"
+            onClick={() => handleSelect('trash')}
+            className="inline-flex items-center gap-1 text-white/60 hover:text-[#CCFF00] font-semibold cursor-pointer"
+          >
+            <Trash2 size={12} /> Trash &amp; Recovery
+          </button>
+        </div>
+      </motion.div>
+    </NativeModal>
   );
 };

@@ -21,12 +21,13 @@ export const AdminEodReviewHub: React.FC<AdminEodReviewHubProps> = ({
   };
 
   const handleSaveFeedback = (id: string) => {
-    const feedback = feedbackInputs[id] || '';
-    if (!feedback.trim()) {
+    const existing = reports.find(r => r.id === id);
+    const feedback = (feedbackInputs[id] ?? existing?.adminFeedback ?? '').trim();
+    if (!feedback) {
       toast.warning('Feedback Required', 'Please enter coaching or review feedback for the partner.');
       return;
     }
-    onReviewReport(id, feedback.trim(), adminName);
+    onReviewReport(id, feedback, adminName);
   };
 
   return (
@@ -186,17 +187,18 @@ export const AdminEodReviewHub: React.FC<AdminEodReviewHubProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <input
                       type="text"
                       value={currentInput}
                       onChange={e => handleFeedbackChange(r.id, e.target.value)}
                       placeholder="e.g. Great connection rate on used-car dealers! Use objection script B on Excel concerns..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs focus:outline-hidden focus:border-black"
+                      className="flex-1 px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs outline-none focus:border-black"
                     />
                     <button
+                      type="button"
                       onClick={() => handleSaveFeedback(r.id)}
-                      className="px-4 py-2 rounded-xl bg-black hover:bg-gray-800 text-white font-extrabold text-xs transition-colors cursor-pointer flex items-center gap-1.5 shrink-0"
+                      className="px-4 py-2 rounded-xl bg-black hover:bg-gray-800 text-white font-extrabold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
                     >
                       <Send size={12} className="text-[#CCFF00]" />
                       <span>{r.reviewedByAdmin ? 'Update Feedback' : 'Send Feedback'}</span>

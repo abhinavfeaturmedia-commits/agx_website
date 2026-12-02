@@ -15,8 +15,9 @@ const CrmLayout = lazy(() => import('./components/crm/CrmLayout').then(m => ({ d
 const ClientIssuePortal = lazy(() => import('./components/portal/ClientIssuePortal').then(m => ({ default: m.ClientIssuePortal })));
 const PartnerAuth = lazy(() => import('./components/partner/PartnerAuth').then(m => ({ default: m.PartnerAuth })));
 const PartnerPortal = lazy(() => import('./components/partner/PartnerPortal').then(m => ({ default: m.PartnerPortal })));
+const SigningRoom = lazy(() => import('./components/signing/SigningRoom').then(m => ({ default: m.SigningRoom })));
 
-type AppView = 'website' | 'login' | 'crm' | 'portal' | 'partner-auth' | 'partner-portal';
+type AppView = 'website' | 'login' | 'crm' | 'portal' | 'sign' | 'partner-auth' | 'partner-portal';
 
 interface ConsultationInitialData {
   service?: string;
@@ -40,7 +41,6 @@ const PortalLoadingSpinner: React.FC<{ label?: string }> = ({ label = 'Loading S
 );
 
 const App: React.FC = () => {
-  const [isDark, setIsDark] = useState(true);
   const [isConsultationOpen, setIsConsultationOpen] = useState(false);
   const [consultationData, setConsultationData] = useState<ConsultationInitialData>({});
 
@@ -52,6 +52,10 @@ const App: React.FC = () => {
       const path = window.location.pathname;
       const hash = window.location.hash;
       const search = window.location.search;
+      const qTok = new URLSearchParams(search).get('token') || '';
+      if (path.startsWith('/sign') || hash.startsWith('#sign') || qTok.startsWith('sig_')) {
+        return 'sign';
+      }
       if (path.startsWith('/portal') || path.startsWith('/client-portal') || hash.startsWith('#portal') || (search.includes('token=') && !path.startsWith('/admin') && !path.startsWith('/partner'))) {
         return 'portal';
       }
@@ -92,10 +96,6 @@ const App: React.FC = () => {
     return '';
   });
 
-  const toggleTheme = () => {
-    setIsDark(!isDark);
-  };
-
   const navigateToLogin = (forceForm?: boolean) => {
     const staff = authService.getStaffSession();
     if (staff && !forceForm) {
@@ -127,7 +127,11 @@ const App: React.FC = () => {
     }
     setCurrentView('crm');
     if (typeof window !== 'undefined') {
-      window.history.pushState(null, '', '/admin/dashboard');
+      const curPath = window.location.pathname;
+      const isDeepAdminModule = /^\/admin\/(dashboard|leads|clients|projects|tasks|issues|finance|partners|documents|vault|calendar|analytics|audit|settings|trash)(\/|$)/.test(curPath);
+      if (!isDeepAdminModule) {
+        window.history.pushState(null, '', '/admin/dashboard');
+      }
     }
   };
 
@@ -187,7 +191,9 @@ const App: React.FC = () => {
       } else {
         setActivePortalToken('');
       }
-      if (path.startsWith('/portal') || path.startsWith('/client-portal') || hash.startsWith('#portal') || (search.includes('token=') && !path.startsWith('/admin') && !path.startsWith('/partner'))) {
+      if (path.startsWith('/sign') || hash.startsWith('#sign') || (queryToken && queryToken.trim().startsWith('sig_'))) {
+        setCurrentView('sign');
+      } else if (path.startsWith('/portal') || path.startsWith('/client-portal') || hash.startsWith('#portal') || (search.includes('token=') && !path.startsWith('/admin') && !path.startsWith('/partner'))) {
         setCurrentView('portal');
       } else if (path.startsWith('/partner/portal') || hash === '#partner-portal' || hash === '#partner-dashboard') {
         setCurrentView(authService.getCurrentPartner() ? 'partner-portal' : 'partner-auth');
@@ -303,6 +309,20 @@ const App: React.FC = () => {
             onBackToWebsite={navigateToWebsite}
             onNavigateToStaffLogin={() => navigateToLogin()}
             onNavigateToPortal={() => navigateToPortal()}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  // If in Client E-Signature Signing Room (/sign?token=sig_...)
+  if (currentView === 'sign') {
+    return (
+      <ErrorBoundary fallbackRoute={navigateToWebsite}>
+        <Suspense fallback={<PortalLoadingSpinner label="Opening Secure Signing Room..." />}>
+          <SigningRoom
+            tokenOverride={activePortalToken}
+            onBackToWebsite={navigateToWebsite}
           />
         </Suspense>
       </ErrorBoundary>

@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Calendar, Clock, Copy, Check, X, Users, AlertCircle, Sparkles, Send } from 'lucide-react';
 import { PartnerReferral, AgxProductCategory, AGX_PRODUCT_CATEGORIES, DemoBookingRequest } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
 import { CustomSelect } from '../../ui/CustomSelect';
+import { CustomDatePicker } from '../../ui/CustomDatePicker';
+import { NativeModal } from '../../ui/NativeModal';
 
 interface DemoBookingModalProps {
   referral: PartnerReferral;
@@ -20,8 +22,14 @@ export const DemoBookingModal: React.FC<DemoBookingModalProps> = ({
   onClose,
   onRequestDemo
 }) => {
+  const resolveProductCategory = (ref: PartnerReferral): AgxProductCategory => {
+    if (ref.productCategory) return ref.productCategory;
+    const match = AGX_PRODUCT_CATEGORIES.find(c => c.id === ref.projectType || c.name === ref.projectType);
+    return match ? match.id : 'Pre-owned Car CRM';
+  };
+
   const [selectedProduct, setSelectedProduct] = useState<AgxProductCategory>(
-    referral.productCategory || 'Pre-owned Car CRM'
+    resolveProductCategory(referral)
   );
   const [slot1Date, setSlot1Date] = useState<string>('');
   const [slot1Time, setSlot1Time] = useState<string>('11:30 AM');
@@ -37,6 +45,16 @@ export const DemoBookingModal: React.FC<DemoBookingModalProps> = ({
     referral.qualification?.currentProcess || referral.currentProcess || 'Excel Sheets & WhatsApp'
   );
   const [copiedConfirmation, setCopiedConfirmation] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedProduct(resolveProductCategory(referral));
+    setSlot1Date('');
+    setSlot2Date('');
+    setAttendees(referral.qualification?.decisionMakerNameRole || referral.clientName || 'Business Owner & Operations Head');
+    setPainPoints(referral.qualification?.identifiedProblem || referral.problemIdentified || '');
+    setCurrentWorkflow(referral.qualification?.currentProcess || referral.currentProcess || 'Excel Sheets & WhatsApp');
+  }, [referral, isOpen]);
 
   if (!isOpen) return null;
 
@@ -58,7 +76,7 @@ ${partnerName}
 AGXPERIENCE Partner`;
 
   const handleCopyConfirmation = () => {
-    navigator.clipboard.writeText(confirmationMessage);
+    navigator.clipboard.writeText(confirmationMessage).catch(() => {});
     setCopiedConfirmation(true);
     toast.success('Message Copied', 'Demo confirmation message copied to clipboard. Ready to paste into WhatsApp!');
     setTimeout(() => setCopiedConfirmation(false), 3000);
@@ -69,6 +87,11 @@ AGXPERIENCE Partner`;
 
     if (!slot1Date) {
       toast.warning('Slot Required', 'Please propose at least one preferred demo date and time.');
+      return;
+    }
+
+    if (!attendees.trim()) {
+      toast.warning('Attendees Required', 'Please list the client decision-maker(s) attending the demo.');
       return;
     }
 
@@ -87,8 +110,8 @@ AGXPERIENCE Partner`;
       city: referral.city,
       product: selectedProduct,
       currentProcess: currentWorkflow,
-      identifiedProblem: painPoints,
-      attendees,
+      identifiedProblem: painPoints.trim(),
+      attendees: attendees.trim(),
       slotPreference1: combinedSlot1,
       slotPreference2: combinedSlot2 || undefined
     });
@@ -97,21 +120,26 @@ AGXPERIENCE Partner`;
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="demo-booking-modal-title"
+      backdropClassName="backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 15 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="w-full max-w-2xl max-h-[92vh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[92dvh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 to-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-900 font-black flex items-center justify-center border border-amber-300">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-900 font-black flex items-center justify-center border border-amber-300 shrink-0">
               <Calendar size={20} className="text-amber-800" />
             </div>
             <div>
-              <h3 className="font-extrabold text-base text-gray-900 font-['Outfit']">
+              <h3 id="demo-booking-modal-title" className="font-extrabold text-base text-gray-900 font-['Outfit']">
                 Schedule AGX Technical Demonstration
               </h3>
               <p className="text-xs text-gray-500">
@@ -120,8 +148,10 @@ AGXPERIENCE Partner`;
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close demo booking modal"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors"
+            className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
@@ -162,12 +192,12 @@ AGXPERIENCE Partner`;
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Slot 1 Date *</label>
-                <input
-                  type="date"
-                  value={slot1Date}
-                  onChange={e => setSlot1Date(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-white border border-gray-200 text-xs font-semibold focus:outline-hidden focus:border-black"
+                <CustomDatePicker
+                  ariaLabel="Slot 1 Date"
                   required
+                  value={slot1Date}
+                  onChange={val => setSlot1Date(val)}
+                  triggerClassName="bg-white"
                 />
               </div>
               <div>
@@ -191,11 +221,11 @@ AGXPERIENCE Partner`;
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-gray-200/60">
               <div>
                 <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Slot 2 Date (Alternative)</label>
-                <input
-                  type="date"
+                <CustomDatePicker
+                  ariaLabel="Slot 2 Date"
                   value={slot2Date}
-                  onChange={e => setSlot2Date(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-white border border-gray-200 text-xs font-semibold focus:outline-hidden focus:border-black"
+                  onChange={val => setSlot2Date(val)}
+                  triggerClassName="bg-white"
                 />
               </div>
               <div>
@@ -298,7 +328,7 @@ AGXPERIENCE Partner`;
           </div>
         </form>
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };
 

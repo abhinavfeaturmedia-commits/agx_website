@@ -3,7 +3,7 @@
 // Tests all 21 MySQL tables, Foreign Keys, Calculations, Workflows & Security
 // ============================================================================
 import db, { query, execute, checkDbConnection } from '../server/db.js';
-import localDb from '../server/localDb.js';
+import { isSettledPayment } from '../server/financialSync.js';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 
@@ -284,6 +284,13 @@ async function runMasterTestSuite() {
 
   const [auditLog] = await query('SELECT * FROM audit_logs WHERE id = ?', [auditId]);
   assert(auditLog && auditLog.entity_id === credId, 'Immutable Audit Log recorded with admin action and entity ID');
+
+  assert(isSettledPayment('Paid') && isSettledPayment('Settled') && isSettledPayment('Completed'), 'Settled payment status helper matches canonical settled statuses');
+  assert(!isSettledPayment('Pending') && !isSettledPayment('Refunded'), 'Settled payment status helper excludes Pending/Refunded');
+  assert(
+    typeof fetchedProfile.created_at === 'string' && fetchedProfile.created_at.endsWith('Z'),
+    'MySQL DATETIME fields serialize to UTC ISO-8601 strings ending in Z'
+  );
 
   // --------------------------------------------------------------------------
   // Phase 9: Soft Delete, Restore & Zero-Debris Teardown

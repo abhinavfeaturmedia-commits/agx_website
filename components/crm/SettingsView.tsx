@@ -1,22 +1,28 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Settings, Users, Shield, Database, Check, Key, Bell, Globe, Sparkles,
   Plus, X, Edit3, Trash2, Download, RefreshCw, CheckCircle2, UserPlus,
   Mail, Lock, Briefcase, Phone, AlertTriangle, ShieldCheck, ArrowRight,
-  Server, HardDrive, Cpu, Terminal, Eye, EyeOff, CheckSquare,
+  Server, HardDrive, Cpu, Terminal, Eye, EyeOff, CheckSquare, Search,
   LayoutDashboard, UserCheck, IndianRupee, FileText, Calendar as CalendarIcon,
-  BarChart3, ToggleLeft, ToggleRight, Copy
+  BarChart3, ToggleLeft, ToggleRight, Copy, Smartphone, LogOut
 } from 'lucide-react';
-import { UserRole, UserProfile, CrmModuleKey, ModulePermissions, ROLE_DEFAULT_PERMISSIONS } from '../../types/crm';
+import { UserRole, UserProfile, CrmModuleKey, ModuleAction, PermissionGrant, ModulePermissions, ROLE_DEFAULT_PERMISSIONS, hasActionPermission } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
+import { authService } from '../../lib/authService';
+import { apiClient } from '../../lib/apiClient';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
 import { McpSettingsSection } from './McpSettingsSection';
+import { CompanySettingsSection } from './CompanySettingsSection';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
 
 interface SettingsViewProps {
   store: ReturnType<typeof useCrmStore>;
-  onNavigate: (route: string) => void;
+  onNavigate: (route: string, entityId?: string) => void;
+  initialSelectedId?: string;
 }
 
 const ALL_ROLES: UserRole[] = [
@@ -47,16 +53,43 @@ const MODULE_DEFINITIONS: { key: CrmModuleKey; label: string; desc: string; icon
   { key: 'settings', label: 'Settings & RBAC', desc: 'Staff account provisioning, passwords & permission governance', icon: Settings }
 ];
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate, initialSelectedId }) => {
   const {
     currentUser, isMySQLConnected, teamMembers, isSyncing, refreshFromCloud,
     createTeamMember, updateTeamMember, resetStaffPassword, toggleStaffStatus,
     deleteTeamMember, updateTeamMemberRole,
+    companySettings, updateCompanySettings, canPerformAction,
     leads, clients, projects, tasks, invoices, payments, expenses, agreements, credentials,
     issues, partners, partnerReferrals, partnerPayouts, quotations, documents, events, auditLogs, notifications
   } = store;
 
-  const [activeSubTab, setActiveSubTab] = useState<'Team' | 'RBAC' | 'Database' | 'MCP'>('Team');
+  const [activeSubTab, setActiveSubTab] = useState<'Team' | 'Company' | 'RBAC' | 'Database' | 'MCP'>('Team');
+  const [dbHealthMeta, setDbHealthMeta] = useState<{
+    host?: string;
+    database?: string;
+    mode?: string;
+    schemaTablesCount?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (activeSubTab !== 'Database') return;
+    let active = true;
+    apiClient.get<any>('/health')
+      .then((res) => {
+        if (!active) return;
+        const payload = res?.data || res;
+        if (payload) {
+          setDbHealthMeta({
+            host: payload?.database?.host || 'Hostinger / Configured DB',
+            database: payload?.database?.database || 'agx_crm',
+            mode: payload?.database?.mode || payload?.database?.status,
+            schemaTablesCount: payload?.schemaTablesCount || 24,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [activeSubTab]);
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>('All');
@@ -67,6 +100,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
   const [editingStaff, setEditingStaff] = useState<UserProfile | null>(null);
   const [staffForPasswordReset, setStaffForPasswordReset] = useState<UserProfile | null>(null);
   const [staffToDelete, setStaffToDelete] = useState<UserProfile | null>(null);
+
+  useEffect(() => {
+    if (!initialSelectedId) return;
+    if (initialSelectedId === 'new') {
+      setActiveSubTab('Team');
+      setIsAddUserModalOpen(true);
+      onNavigate('settings', undefined);
+      return;
+    }
+    const matched = teamMembers.find(m => m.id === initialSelectedId);
+    if (matched) {
+      setActiveSubTab('Team');
+      setEditingStaff(matched);
+      onNavigate('settings', undefined);
+    }
+  }, [initialSelectedId, teamMembers, onNavigate]);
 
   // Add Staff Form state
   const [newStaff, setNewStaff] = useState({
@@ -85,6 +134,136 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
   const [showPassword, setShowPassword] = useState(false);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [showResetPassword, setShowResetPassword] = useState(false);
+
+  // My Account Security (Authenticator 2FA + Session Management)
+  const [isTotpEnabled, setIsTotpEnabled] = useState<boolean>(Boolean(currentUser?.twoFactorEnabled));
+  const [totpSetupData, setTotpSetupData] = useState<{ secret: string; otpauthUrl: string; setupToken: string } | null>(null);
+  const [totpCurrentPassword, setTotpCurrentPassword] = useState('');
+  const [totpVerifyCode, setTotpVerifyCode] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+
+  useEffect(() => {
+    setIsTotpEnabled(Boolean(currentUser?.twoFactorEnabled));
+  }, [currentUser?.twoFactorEnabled]);
+
+  useEffect(() => {
+    let active = true;
+    apiClient.get<any>('/auth/totp/status')
+      .then((res) => {
+        const enabledVal = (res as any)?.enabled ?? res?.data?.enabled;
+        if (active && typeof enabledVal === 'boolean') {
+          setIsTotpEnabled(enabledVal);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const handleStartTotpSetup = async () => {
+    if (!totpCurrentPassword.trim()) {
+      toast.error('Password Required', 'Enter your current account password before configuring 2FA.');
+      return;
+    }
+    setTotpBusy(true);
+    const res = await authService.setupTotp(totpCurrentPassword.trim());
+    setTotpBusy(false);
+    if (!res.success || !res.secret || !res.setupToken) {
+      toast.error('2FA Setup Failed', res.error || 'Could not start 2FA setup.');
+      return;
+    }
+    setTotpSetupData({ secret: res.secret, otpauthUrl: res.otpauthUrl || '', setupToken: res.setupToken });
+    setTotpVerifyCode('');
+    toast.info('Secret Ready', 'Add this setup key to Google Authenticator, Authy, or 1Password, then enter the 6-digit code.');
+  };
+
+  const handleConfirmEnableTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpSetupData) return;
+    setTotpBusy(true);
+    const res = await authService.enableTotp(totpSetupData.setupToken, totpVerifyCode);
+    setTotpBusy(false);
+    if (!res.success) {
+      toast.error('Verification Failed', res.error || 'Invalid 6-digit authenticator code.');
+      return;
+    }
+    setIsTotpEnabled(true);
+    setTotpSetupData(null);
+    setTotpCurrentPassword('');
+    setTotpVerifyCode('');
+    toast.success('2FA Enabled', 'Authenticator-app Two-Factor Authentication is now active on your account.');
+  };
+
+  const handleDisableTotp = async () => {
+    if (!totpCurrentPassword.trim()) {
+      toast.error('Password Required', 'Enter your current password to turn off 2FA.');
+      return;
+    }
+    setTotpBusy(true);
+    const res = await authService.disableTotp(totpCurrentPassword.trim(), totpVerifyCode || undefined);
+    setTotpBusy(false);
+    if (!res.success) {
+      toast.error('Disable Failed', res.error || 'Could not disable 2FA.');
+      return;
+    }
+    setIsTotpEnabled(false);
+    setTotpCurrentPassword('');
+    setTotpVerifyCode('');
+    toast.info('2FA Disabled', 'Two-Factor Authentication turned off for your account.');
+  };
+
+  const handleLogoutOtherDevices = async () => {
+    setTotpBusy(true);
+    const res = await authService.logoutOtherDevices();
+    setTotpBusy(false);
+    if (!res.success) {
+      toast.error('Revocation Failed', res.error || 'Could not sign out other devices.');
+      return;
+    }
+    toast.success('Sessions Revoked', 'All other signed-in browsers and devices were logged out.');
+  };
+
+  // Granular Action Permission Helpers (V / C / E / D)
+  const getGrantForModule = (perms: ModulePermissions | undefined, role: UserRole, modKey: CrmModuleKey): Record<ModuleAction, boolean> => {
+    const raw = perms && (perms as any)[modKey] !== undefined
+      ? (perms as any)[modKey]
+      : ROLE_DEFAULT_PERMISSIONS[role]?.[modKey];
+    if (typeof raw === 'boolean') {
+      return { view: raw, create: raw, edit: raw, delete: raw };
+    }
+    if (raw && typeof raw === 'object') {
+      return {
+        view: Boolean(raw.view),
+        create: Boolean(raw.create),
+        edit: Boolean(raw.edit),
+        delete: Boolean(raw.delete),
+      };
+    }
+    return { view: false, create: false, edit: false, delete: false };
+  };
+
+  const toggleGrantAction = (
+    perms: ModulePermissions | undefined,
+    role: UserRole,
+    modKey: CrmModuleKey,
+    action: ModuleAction
+  ): ModulePermissions => {
+    const currentGrant = getGrantForModule(perms, role, modKey);
+    const nextGrant: PermissionGrant = { ...currentGrant, [action]: !currentGrant[action] };
+    if (action !== 'view' && nextGrant[action]) {
+      nextGrant.view = true;
+    }
+    if (action === 'view' && !nextGrant.view) {
+      nextGrant.create = false;
+      nextGrant.edit = false;
+      nextGrant.delete = false;
+    }
+    const allTrue = nextGrant.view && nextGrant.create && nextGrant.edit && nextGrant.delete;
+    const allFalse = !nextGrant.view && !nextGrant.create && !nextGrant.edit && !nextGrant.delete;
+    return {
+      ...(perms || ROLE_DEFAULT_PERMISSIONS[role]),
+      [modKey]: allTrue ? true : allFalse ? false : nextGrant,
+    };
+  };
 
   // Helper: Generate a strong, secure random password
   const generatePassword = () => {
@@ -111,7 +290,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
   };
 
   const rolesMatrix = [
-    { role: 'Super Admin', desc: 'Full unrestricted system control, user provisioning, database mutations, and system keys', access: 'All 12 Modules (Unrestricted)' },
+    { role: 'Super Admin', desc: 'Full unrestricted system control, user provisioning, database mutations, and system keys', access: 'All 14 Modules (Unrestricted)' },
     { role: 'Admin', desc: 'Operations oversight, team coordination, projects, and finance approvals', access: 'All Modules' },
     { role: 'Sales Manager', desc: 'Leads pipeline, deal assignments, client conversions, and revenue forecasting', access: 'Dashboard, Leads, Clients, Tasks, Documents, Calendar, Analytics' },
     { role: 'Sales Executive', desc: 'Direct lead outreach, contact logging, and quotation generation', access: 'Dashboard, Leads, Clients, Tasks, Documents, Calendar' },
@@ -142,7 +321,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
     { name: 'Audit Trail Logs', count: (auditLogs || []).length, table: 'audit_logs' },
     { name: 'Notifications', count: (notifications || []).length, table: 'notifications' },
     { name: 'Lead Touchpoints', count: leads.reduce((s, l) => s + (l.activities?.length || 0), 0), table: 'lead_activities' },
-    { name: 'Milestone Deliverables', count: projects.reduce((s, p) => s + (p.milestones?.length || 0), 0), table: 'project_milestones' }
+    { name: 'Milestone Deliverables', count: projects.reduce((s, p) => s + (p.milestones?.length || 0), 0), table: 'project_milestones' },
+    { name: 'Partner EOD Reports', count: (store.partnerEodReports || []).length, table: 'partner_eod_reports' },
+    { name: 'Demo Booking Queue', count: (store.demoBookingRequests || []).length, table: 'demo_booking_requests' },
+    { name: 'Gametape Reviews', count: (store.gametapeReviews || []).length, table: 'partner_gametape_reviews' }
   ];
 
   // Settings & Governance KPIs
@@ -187,12 +369,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
       return;
     }
 
-    if (newStaff.password && newStaff.password.length < 6) {
-      toast.error('Weak Password', 'Password must be at least 6 characters.');
+    const defaultPass = newStaff.password.trim();
+    if (!defaultPass || defaultPass.length < 8) {
+      toast.error('Password Required', 'Please enter or auto-generate a password of at least 8 characters.');
       return;
     }
-
-    const defaultPass = newStaff.password.trim() || 'agx@2026';
     const effectivePermissions = newStaff.useCustomPermissions
       ? newStaff.permissions
       : { ...ROLE_DEFAULT_PERMISSIONS[newStaff.role] };
@@ -237,8 +418,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
   const handleExecuteResetPassword = (e: React.FormEvent) => {
     e.preventDefault();
     if (!staffForPasswordReset) return;
-    if (!resetNewPassword.trim() || resetNewPassword.trim().length < 6) {
-      toast.error('Validation Error', 'Password must be at least 6 characters.');
+    if (!resetNewPassword.trim() || resetNewPassword.trim().length < 8) {
+      toast.error('Validation Error', 'Password must be at least 8 characters.');
       return;
     }
 
@@ -289,11 +470,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
   };
 
   const calculateEffectivePermissionCount = (profile: UserProfile): number => {
-    if (profile.role === 'Super Admin') return 14;
+    if (profile.role === 'Super Admin') return MODULE_DEFINITIONS.length;
     const perms = profile.permissions && Object.keys(profile.permissions).length > 0
       ? profile.permissions
       : ROLE_DEFAULT_PERMISSIONS[profile.role] || {};
-    return Object.values(perms).filter(Boolean).length;
+    return Object.values(perms).filter((grant) =>
+      typeof grant === 'boolean' ? grant : Boolean(grant && typeof grant === 'object' && (grant.view || grant.create || grant.edit || grant.delete))
+    ).length;
   };
 
   return (
@@ -309,14 +492,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
           <button
+            type="button"
+            onClick={handleSyncCloud}
+            disabled={isSyncing}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer shadow-sm disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} />
+            <span>{isSyncing ? 'Syncing...' : 'Sync DB'}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportTeamCsv}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer shadow-xs"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer shadow-sm"
           >
             <Download size={14} /> Export Staff CSV
           </button>
           <button
+            type="button"
             onClick={() => setIsAddUserModalOpen(true)}
             className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black text-xs font-black shadow-md cursor-pointer transition-transform active:scale-95"
           >
@@ -349,10 +543,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
             <div>
               <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">RBAC Governance</span>
               <span className="text-2xl font-black text-emerald-600 mt-1 block tabular-nums">
-                7 Access Tiers
+                {ALL_ROLES.length} Access Tiers
               </span>
               <span className="text-xs text-emerald-700 font-bold flex items-center gap-1 mt-1 tabular-nums">
-                <Shield size={13} /> 12 Modular Permissions
+                <Shield size={13} /> {MODULE_DEFINITIONS.length} Modular Permissions
               </span>
             </div>
             <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold shadow-xs">
@@ -398,18 +592,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
 
       {/* Row 2: Navigation Sub-Tabs & View Switcher */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white p-2 rounded-2xl border border-gray-100 shadow-sm">
-        <div className="flex items-center gap-1 overflow-x-auto w-full sm:w-auto">
-          {(['Team', 'RBAC', 'Database', 'MCP'] as const).map((tab) => (
+        <div role="tablist" aria-label="Settings sections" className="flex items-center gap-1 overflow-x-auto scrollbar-none w-full sm:w-auto">
+          {(['Team', 'Company', 'RBAC', 'Database', 'MCP'] as const).map((tab) => (
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === tab}
               key={tab}
               onClick={() => setActiveSubTab(tab)}
               className={`py-2 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                activeSubTab === tab ? 'bg-black text-white shadow-xs' : 'text-gray-500 hover:text-black'
+                activeSubTab === tab ? 'bg-black text-white shadow-sm' : 'text-gray-500 hover:text-black'
               }`}
             >
-              {tab === 'Team' ? `Staff & Team (${teamMembers.length})` : 
-               tab === 'RBAC' ? 'Role Permissions Matrix' : 
-               tab === 'Database' ? 'MySQL Database Engine' : 
+              {tab === 'Team' ? `Staff & Team (${teamMembers.length})` :
+               tab === 'Company' ? 'Company & Billing' :
+               tab === 'RBAC' ? 'Role Permissions Matrix' :
+               tab === 'Database' ? 'MySQL Database Engine' :
                'AI & MCP Connectors'}
               {tab === 'MCP' && (
                 <span className="w-2 h-2 rounded-full bg-[#CCFF00] inline-block animate-pulse" />
@@ -421,17 +619,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
         {activeSubTab === 'Team' && (
           <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl self-end sm:self-auto">
             <button
+              type="button"
               onClick={() => setViewMode('table')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                viewMode === 'table' ? 'bg-white text-black shadow-xs' : 'text-gray-500 hover:text-black'
+                viewMode === 'table' ? 'bg-white text-black shadow-sm' : 'text-gray-500 hover:text-black'
               }`}
             >
               Table List
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('grid')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all ${
-                viewMode === 'grid' ? 'bg-white text-black shadow-xs' : 'text-gray-500 hover:text-black'
+                viewMode === 'grid' ? 'bg-white text-black shadow-sm' : 'text-gray-500 hover:text-black'
               }`}
             >
               Grid Cards
@@ -443,34 +643,142 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
       {/* 1. Staff & Team Tab */}
       {activeSubTab === 'Team' && (
         <div className="space-y-4">
-          {/* Active Logged-in Staff Banner */}
-          <div className="p-4 bg-lime-50 border border-lime-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-lime-900 shadow-xs">
-            <div className="flex items-center gap-3">
-              <img
-                src={currentUser?.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'}
-                alt={currentUser?.fullName || 'User'}
-                className="w-10 h-10 rounded-full object-cover border border-lime-300 shadow-xs"
-              />
-              <div>
-                <span className="text-[10px] text-lime-700 uppercase font-bold tracking-wider block">Active Session</span>
-                <strong className="text-sm font-black text-gray-900">{currentUser?.fullName}</strong>
-                <span className="text-gray-500 text-xs ml-2">({currentUser?.email})</span>
+          {/* Active Logged-in Staff Banner + Personal 2FA & Session Security */}
+          <div className="p-4 bg-lime-50 border border-lime-200 rounded-2xl space-y-3 text-xs text-lime-900 shadow-xs">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <img
+                  src={currentUser?.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'}
+                  alt={currentUser?.fullName || 'User'}
+                  className="w-10 h-10 rounded-full object-cover border border-lime-300 shadow-xs"
+                />
+                <div>
+                  <span className="text-[10px] text-lime-700 uppercase font-bold tracking-wider block">Active Session</span>
+                  <strong className="text-sm font-black text-gray-900">{currentUser?.fullName}</strong>
+                  <span className="text-gray-500 text-xs ml-2">({currentUser?.email})</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className={`px-3 py-1 rounded-full text-xs font-bold border ${getRoleBadgeStyle(currentUser?.role || 'Super Admin')}`}>
+                  {currentUser?.role || 'Super Admin'}
+                </span>
+                <span className="font-mono text-[10px] bg-lime-200/80 text-lime-900 px-2.5 py-1 rounded-full font-bold">
+                  {currentUser?.department || 'Executive'}
+                </span>
+                <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border ${isTotpEnabled ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
+                  <Smartphone size={11} />
+                  {isTotpEnabled ? '2FA App Active' : '2FA Off'}
+                </span>
+                <button
+                  type="button"
+                  disabled={totpBusy}
+                  onClick={handleLogoutOtherDevices}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-white border border-lime-300 text-gray-800 hover:bg-gray-50 transition-colors cursor-pointer"
+                >
+                  <LogOut size={11} /> Sign Out Other Devices
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <span className={`px-3 py-1 rounded-full text-xs font-bold border ${getRoleBadgeStyle(currentUser?.role || 'Super Admin')}`}>
-                {currentUser?.role || 'Super Admin'}
-              </span>
-              <span className="font-mono text-[10px] bg-lime-200/80 text-lime-900 px-2.5 py-1 rounded-full font-bold">
-                {currentUser?.department || 'Executive'}
-              </span>
+
+            {/* Authenticator-App 2FA Setup / Toggle (Zero Email Required) */}
+            <div className="pt-3 border-t border-lime-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <p className="font-bold text-gray-900 flex items-center gap-1.5">
+                  <ShieldCheck size={14} className="text-emerald-700" />
+                  Authenticator App 2FA (TOTP)
+                </p>
+                <p className="text-[11px] text-lime-900/80">
+                  Protect sign-in with any TOTP app (Google Authenticator, Authy, 1Password) — works offline with zero email required.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={totpCurrentPassword}
+                  onChange={(e) => setTotpCurrentPassword(e.target.value)}
+                  placeholder="Current password..."
+                  aria-label="Current password to manage 2FA"
+                  className="px-3 py-1.5 rounded-lg bg-white border border-lime-300 text-gray-900 text-xs outline-none focus:ring-2 focus:ring-black/20"
+                />
+                {!isTotpEnabled ? (
+                  <button
+                    type="button"
+                    disabled={totpBusy}
+                    onClick={handleStartTotpSetup}
+                    className="px-3 py-1.5 rounded-lg bg-black text-[#CCFF00] font-bold text-xs hover:bg-gray-900 transition-colors cursor-pointer"
+                  >
+                    Enable Authenticator 2FA
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={totpBusy}
+                    onClick={handleDisableTotp}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-colors cursor-pointer"
+                  >
+                    Disable 2FA
+                  </button>
+                )}
+              </div>
             </div>
+
+            {totpSetupData && !isTotpEnabled && (
+              <form onSubmit={handleConfirmEnableTotp} className="p-3 bg-white rounded-xl border border-lime-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">Manual Authenticator Secret Key</span>
+                  <div className="flex items-center gap-2">
+                    <code className="px-2.5 py-1 rounded bg-gray-100 text-gray-900 font-mono text-xs font-bold tracking-wider select-all">
+                      {totpSetupData.secret}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(totpSetupData.secret);
+                        toast.info('Secret Copied', 'Paste into your authenticator app as a time-based (TOTP) key.');
+                      }}
+                      className="p-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 cursor-pointer"
+                      title="Copy secret key"
+                    >
+                      <Copy size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={totpVerifyCode}
+                    onChange={(e) => setTotpVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="6-digit code"
+                    required
+                    className="w-28 px-2.5 py-1.5 rounded-lg border border-gray-300 text-center font-mono text-xs font-bold tracking-widest text-gray-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={totpBusy || totpVerifyCode.length !== 6}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-xs hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    Verify &amp; Activate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTotpSetupData(null)}
+                    className="px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-600 font-bold text-xs hover:bg-gray-200 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
 
           {/* Search & Filters Bar */}
           <div className="bg-white p-3.5 rounded-2xl border border-gray-100 shadow-sm flex flex-col md:flex-row items-center gap-3 text-xs">
             <div className="relative flex-1 w-full">
-              <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
                 placeholder="Search staff by name, email, phone, or department..."
@@ -479,29 +787,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                 className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-9 pr-4 py-2 text-xs outline-none focus:border-black"
               />
             </div>
-            <div className="flex items-center gap-2 w-full md:w-auto">
-              <select
+            <div className="flex items-center gap-2 w-full md:w-auto flex-wrap">
+              <CustomSelect
                 value={selectedRoleFilter}
-                onChange={(e) => setSelectedRoleFilter(e.target.value)}
-                className="bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none cursor-pointer focus:border-black"
-              >
-                <option value="All">All Roles ({teamMembers.length})</option>
-                {ALL_ROLES.map(r => (
-                  <option key={r} value={r}>{r}</option>
-                ))}
-              </select>
-              <select
+                onChange={(val) => setSelectedRoleFilter(val)}
+                ariaLabel="Filter staff by role"
+                className="min-w-[155px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs py-2"
+                options={[
+                  { value: 'All', label: `All Roles (${teamMembers.length})` },
+                  ...ALL_ROLES.map(r => ({ value: r, label: r })),
+                ]}
+              />
+              <CustomSelect
                 value={selectedDeptFilter}
-                onChange={(e) => setSelectedDeptFilter(e.target.value)}
-                className="bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs outline-none cursor-pointer focus:border-black"
-              >
-                <option value="All">All Departments</option>
-                <option value="Executive">Executive</option>
-                <option value="Engineering">Engineering</option>
-                <option value="Sales & Growth">Sales & Growth</option>
-                <option value="Finance">Finance</option>
-                <option value="Operations">Operations</option>
-              </select>
+                onChange={(val) => setSelectedDeptFilter(val)}
+                ariaLabel="Filter staff by department"
+                className="min-w-[165px]"
+                triggerClassName="bg-gray-50 border-gray-200 text-xs py-2"
+                options={[
+                  { value: 'All', label: 'All Departments' },
+                  { value: 'Executive', label: 'Executive' },
+                  { value: 'Engineering', label: 'Engineering' },
+                  { value: 'Sales & Growth', label: 'Sales & Growth' },
+                  { value: 'Finance', label: 'Finance' },
+                  { value: 'Operations', label: 'Operations' },
+                  { value: 'Product & Design', label: 'Product & Design' },
+                ]}
+              />
             </div>
           </div>
 
@@ -522,7 +835,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 text-gray-700">
-                    {filteredStaff.map((staff) => {
+                    {filteredStaff.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-12 text-center text-gray-400 text-xs">
+                          No staff members match the active search or role/department filters.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredStaff.map((staff) => {
                       const permCount = calculateEffectivePermissionCount(staff);
                       const isSelf = currentUser?.id === staff.id;
                       return (
@@ -553,14 +873,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                           </td>
 
                           <td className="py-3.5 px-4">
-                            <span className="font-bold text-xs bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded-md inline-flex items-center gap-1">
+                            <span className="font-bold text-xs bg-indigo-50 text-indigo-700 px-2.5 py-1 rounded-md inline-flex items-center gap-1 tabular-nums">
                               <Shield size={12} />
-                              {staff.role === 'Super Admin' ? 'Full Access (12/12)' : `${permCount}/12 Modules`}
+                              {staff.role === 'Super Admin' ? `Full Access (${MODULE_DEFINITIONS.length}/${MODULE_DEFINITIONS.length})` : `${permCount}/${MODULE_DEFINITIONS.length} Modules`}
                             </span>
                           </td>
 
                           <td className="py-3.5 px-4">
                             <button
+                              type="button"
                               onClick={() => toggleStaffStatus(staff.id)}
                               disabled={isSelf}
                               className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition-colors ${
@@ -577,6 +898,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
 
                           <td className="py-3.5 px-4">
                             <button
+                              type="button"
                               onClick={() => {
                                 setStaffForPasswordReset(staff);
                                 setResetNewPassword('');
@@ -591,15 +913,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                           <td className="py-3.5 px-5 text-right">
                             <div className="flex items-center justify-end gap-1.5">
                               <button
+                                type="button"
                                 onClick={() => setEditingStaff(staff)}
+                                aria-label={`Edit ${staff.fullName}`}
                                 className="p-1.5 rounded-lg text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors cursor-pointer"
                                 title="Edit Profile & Permissions"
                               >
                                 <Edit3 size={15} />
                               </button>
                               <button
+                                type="button"
                                 onClick={() => setStaffToDelete(staff)}
                                 disabled={isSelf}
+                                aria-label={`Delete ${staff.fullName}`}
                                 className={`p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors ${
                                   isSelf ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
                                 }`}
@@ -611,7 +937,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                           </td>
                         </tr>
                       );
-                    })}
+                    })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -621,7 +948,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
           {/* GRID CARDS VIEW */}
           {viewMode === 'grid' && (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {filteredStaff.map((staff) => {
+              {filteredStaff.length === 0 ? (
+                <div className="col-span-full bg-white rounded-3xl p-12 text-center text-gray-400 border border-dashed border-gray-200 text-xs">
+                  No staff members match the active search or role/department filters.
+                </div>
+              ) : (
+              filteredStaff.map((staff) => {
                 const permCount = calculateEffectivePermissionCount(staff);
                 const isSelf = currentUser?.id === staff.id;
                 return (
@@ -645,15 +977,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
 
                         <div className="flex items-center gap-1 shrink-0">
                           <button
+                            type="button"
                             onClick={() => setEditingStaff(staff)}
+                            aria-label={`Edit ${staff.fullName}`}
                             className="p-1.5 rounded-lg text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors cursor-pointer"
                             title="Edit Staff"
                           >
                             <Edit3 size={14} />
                           </button>
                           <button
+                            type="button"
                             onClick={() => setStaffToDelete(staff)}
                             disabled={isSelf}
+                            aria-label={`Delete ${staff.fullName}`}
                             className={`p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors ${
                               isSelf ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
                             }`}
@@ -681,8 +1017,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
 
                         <div className="flex justify-between items-center">
                           <span className="text-gray-400">Permissions:</span>
-                          <span className="font-bold text-xs bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md">
-                            {staff.role === 'Super Admin' ? 'Full Access (14/14)' : `${permCount}/14 Modules`}
+                          <span className="font-bold text-xs bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md tabular-nums">
+                            {staff.role === 'Super Admin' ? `Full Access (${MODULE_DEFINITIONS.length}/${MODULE_DEFINITIONS.length})` : `${permCount}/${MODULE_DEFINITIONS.length} Modules`}
                           </span>
                         </div>
 
@@ -698,6 +1034,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
 
                     <div className="mt-4 pt-3 border-t border-gray-50 flex items-center justify-between text-[11px] text-gray-400">
                       <button
+                        type="button"
                         onClick={() => {
                           setStaffForPasswordReset(staff);
                           setResetNewPassword('');
@@ -706,19 +1043,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                       >
                         <Key size={12} /> Reset Password
                       </button>
-                      <span
+                      <button
+                        type="button"
                         className="text-gray-900 font-bold cursor-pointer hover:underline"
                         onClick={() => setEditingStaff(staff)}
                       >
                         Manage Permissions →
-                      </span>
+                      </button>
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
           )}
         </div>
+      )}
+
+      {/* Company & Billing Settings Tab */}
+      {activeSubTab === 'Company' && (
+        <CompanySettingsSection
+          companySettings={companySettings}
+          onSave={updateCompanySettings}
+          canEdit={canPerformAction('settings', 'edit')}
+        />
       )}
 
       {/* 2. RBAC Permissions Matrix Tab */}
@@ -771,12 +1119,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                 <Database size={22} />
               </div>
               <div>
-                <h3 className="font-extrabold text-base text-gray-900">Hostinger MySQL & phpMyAdmin Database</h3>
-                <span className="text-xs text-gray-400 font-mono">Database: agx_crm | Host: localhost:3306</span>
+                <h3 className="font-extrabold text-base text-gray-900">Hostinger MySQL &amp; phpMyAdmin Database</h3>
+                <span className="text-xs text-gray-400 font-mono">
+                  Database: {dbHealthMeta?.database || 'agx_crm'} | Host: {dbHealthMeta?.host || 'Configured Server'}
+                </span>
               </div>
             </div>
             <span className={`text-xs font-bold px-3 py-1 rounded-full ${isMySQLConnected ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'} flex items-center gap-1.5`}>
-              <span className={`w-2 h-2 rounded-full ${isMySQLConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} /> {isMySQLConnected ? 'Connected & Active (MySQL)' : 'Offline / Local Fallback'}
+              <span className={`w-2 h-2 rounded-full ${isMySQLConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} /> {isMySQLConnected ? 'Connected & Active (MySQL)' : 'Disconnected (Retry Sync)'}
             </span>
           </div>
 
@@ -786,12 +1136,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
               <strong className="text-gray-900 text-sm">MySQL 8.0 / MariaDB (InnoDB)</strong>
             </div>
             <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
-              <span className="text-gray-400 block mb-1 font-bold">Hostinger Server Host</span>
-              <strong className="text-gray-900 text-sm">localhost:3306 (phpMyAdmin)</strong>
+              <span className="text-gray-400 block mb-1 font-bold">Configured Server Host</span>
+              <strong className="text-gray-900 text-sm">{dbHealthMeta?.host || 'Configured Server'} ({dbHealthMeta?.mode || 'MySQL Pool'})</strong>
             </div>
             <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
               <span className="text-gray-400 block mb-1 font-bold">Active Schemas</span>
-              <strong className="text-emerald-700 text-sm">21 Operational Tables</strong>
+              <strong className="text-emerald-700 text-sm">{dbHealthMeta?.schemaTablesCount || tableStats.length} Operational Tables</strong>
             </div>
           </div>
 
@@ -821,229 +1171,282 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
       {/* ================= MODALS ================= */}
 
       {/* 1. Add Staff Member Modal */}
-      {isAddUserModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-2xl w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-[#CCFF00] text-black flex items-center justify-center font-bold shadow-xs">
-                  <UserPlus size={18} />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-lg text-gray-900">Add New Staff Member</h3>
-                  <span className="text-xs text-gray-400">Configure credentials, role, and granular module permissions</span>
-                </div>
+      <NativeModal
+        isOpen={isAddUserModalOpen}
+        onClose={() => setIsAddUserModalOpen(false)}
+        titleId="add-staff-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-2xl w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#CCFF00] text-black flex items-center justify-center font-bold shadow-xs shrink-0">
+              <UserPlus size={18} />
+            </div>
+            <div>
+              <h3 id="add-staff-modal-title" className="font-extrabold text-lg text-gray-900">Add New Staff Member</h3>
+              <span className="text-xs text-gray-400">Configure credentials, role, and granular module permissions</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsAddUserModalOpen(false)}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleCreateStaff} className="space-y-4 text-xs">
+          {/* Basic Details */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Full Name *</label>
+              <input
+                type="text"
+                required
+                value={newStaff.fullName}
+                onChange={(e) => setNewStaff({ ...newStaff, fullName: e.target.value })}
+                placeholder="e.g. Rahul Verma"
+                className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Work Email Address *</label>
+              <input
+                type="email"
+                required
+                value={newStaff.email}
+                onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
+                placeholder="rahul@agxperience.com"
+                className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">System Role *</label>
+              <CustomSelect
+                value={newStaff.role}
+                onChange={(val) => {
+                  const newRole = val as UserRole;
+                  setNewStaff({
+                    ...newStaff,
+                    role: newRole,
+                    permissions: { ...ROLE_DEFAULT_PERMISSIONS[newRole] }
+                  });
+                }}
+                ariaLabel="System Role"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 font-semibold text-xs"
+                options={ALL_ROLES.map(r => ({ value: r, label: r }))}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Department</label>
+              <CustomSelect
+                value={newStaff.department}
+                onChange={(val) => setNewStaff({ ...newStaff, department: val })}
+                ariaLabel="Department"
+                triggerClassName="bg-gray-50 border-gray-200 p-2.5 font-semibold text-xs"
+                options={[
+                  { value: 'Executive', label: 'Executive' },
+                  { value: 'Engineering', label: 'Engineering' },
+                  { value: 'Sales & Growth', label: 'Sales & Growth' },
+                  { value: 'Finance', label: 'Finance' },
+                  { value: 'Operations', label: 'Operations' },
+                  { value: 'Product & Design', label: 'Product & Design' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-gray-700 mb-1">Phone / WhatsApp</label>
+              <input
+                type="text"
+                value={newStaff.phone}
+                onChange={(e) => setNewStaff({ ...newStaff, phone: e.target.value })}
+                placeholder="+91 98765 43210"
+                className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
+              />
+            </div>
+          </div>
+
+          {/* Password Section */}
+          <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 space-y-2">
+            <div className="flex items-center justify-between">
+              <label htmlFor="add-staff-password" className="font-bold text-gray-800 flex items-center gap-1.5">
+                <Lock size={14} className="text-amber-500" /> Account Password
+              </label>
+              <button
+                type="button"
+                onClick={handleApplyGeneratedPassword}
+                className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+              >
+                <Sparkles size={12} /> Auto-Generate Secure
+              </button>
+            </div>
+            <div className="relative flex items-center">
+              <input
+                id="add-staff-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={8}
+                value={newStaff.password}
+                onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
+                placeholder="Minimum 8 characters (use Auto-Generate Secure)"
+                className="w-full bg-white border border-gray-200 rounded-xl pl-3 pr-10 py-2.5 text-xs outline-none focus:border-black font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+                className="absolute right-3 text-gray-400 hover:text-black cursor-pointer"
+              >
+                {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            <span className="text-[10px] text-gray-400 block">
+              Staff member will use their work email and this password to log in via the AGX Command Center.
+            </span>
+          </div>
+
+          {/* Granular Permissions Matrix */}
+          <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-bold text-gray-800 flex items-center gap-1.5">
+                  <Shield size={14} className="text-emerald-600" /> Module Access Permissions
+                </span>
+                <span className="text-[10px] text-gray-400">Control which pages and business modules this staff member can access</span>
               </div>
-              <button onClick={() => setIsAddUserModalOpen(false)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold text-gray-500">
+                  {newStaff.useCustomPermissions ? 'Custom Overrides' : `Default (${newStaff.role})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNewStaff(prev => ({
+                    ...prev,
+                    useCustomPermissions: !prev.useCustomPermissions,
+                    permissions: { ...ROLE_DEFAULT_PERMISSIONS[prev.role] }
+                  }))}
+                  className="text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  {newStaff.useCustomPermissions ? 'Reset to Role Defaults' : 'Customize Permissions'}
+                </button>
+              </div>
             </div>
 
-            <form onSubmit={handleCreateStaff} className="space-y-4 text-xs">
-              {/* Basic Details */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Full Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newStaff.fullName}
-                    onChange={(e) => setNewStaff({ ...newStaff, fullName: e.target.value })}
-                    placeholder="e.g. Rahul Verma"
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Work Email Address *</label>
-                  <input
-                    type="email"
-                    required
-                    value={newStaff.email}
-                    onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
-                    placeholder="rahul@agxperience.com"
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">System Role *</label>
-                  <select
-                    value={newStaff.role}
-                    onChange={(e) => {
-                      const newRole = e.target.value as UserRole;
-                      setNewStaff({
-                        ...newStaff,
-                        role: newRole,
-                        permissions: { ...ROLE_DEFAULT_PERMISSIONS[newRole] }
-                      });
-                    }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black font-semibold"
-                  >
-                    {ALL_ROLES.map(r => (
-                      <option key={r} value={r}>{r}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Department</label>
-                  <select
-                    value={newStaff.department}
-                    onChange={(e) => setNewStaff({ ...newStaff, department: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black font-semibold"
-                  >
-                    <option value="Executive">Executive</option>
-                    <option value="Engineering">Engineering</option>
-                    <option value="Sales & Growth">Sales & Growth</option>
-                    <option value="Finance">Finance</option>
-                    <option value="Operations">Operations</option>
-                    <option value="Product & Design">Product & Design</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Phone / WhatsApp</label>
-                  <input
-                    type="text"
-                    value={newStaff.phone}
-                    onChange={(e) => setNewStaff({ ...newStaff, phone: e.target.value })}
-                    placeholder="+91 98765 43210"
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black"
-                  />
-                </div>
-              </div>
-
-              {/* Password Section */}
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block font-bold text-gray-800 flex items-center gap-1.5">
-                    <Lock size={14} className="text-amber-500" /> Account Password
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleApplyGeneratedPassword}
-                    className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
-                  >
-                    <Sparkles size={12} /> Auto-Generate Secure
-                  </button>
-                </div>
-                <div className="relative flex items-center">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={newStaff.password}
-                    onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
-                    placeholder="Enter password (default: agx@2026)"
-                    className="w-full bg-white border border-gray-200 rounded-xl pl-3 pr-10 py-2.5 text-xs outline-none focus:border-black font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 text-gray-400 hover:text-black cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-                <span className="text-[10px] text-gray-400 block">
-                  Staff member will use their work email and this password to log in via the AGX Command Center.
-                </span>
-              </div>
-
-              {/* Granular Permissions Matrix */}
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <label className="block font-bold text-gray-800 flex items-center gap-1.5">
-                      <Shield size={14} className="text-emerald-600" /> Module Access Permissions
-                    </label>
-                    <span className="text-[10px] text-gray-400">Control which pages and business modules this staff member can access</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-bold text-gray-500">
-                      {newStaff.useCustomPermissions ? 'Custom Overrides' : `Default (${newStaff.role})`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setNewStaff(prev => ({
-                        ...prev,
-                        useCustomPermissions: !prev.useCustomPermissions,
-                        permissions: { ...ROLE_DEFAULT_PERMISSIONS[prev.role] }
-                      }))}
-                      className="text-xs font-bold text-indigo-600 hover:underline cursor-pointer"
+            {newStaff.useCustomPermissions && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-gray-200/60">
+                {MODULE_DEFINITIONS.map(mod => {
+                  const Icon = mod.icon;
+                  const grant = getGrantForModule(newStaff.permissions, newStaff.role, mod.key);
+                  const isChecked = grant.view || grant.create || grant.edit || grant.delete;
+                  return (
+                    <div
+                      key={mod.key}
+                      className={`flex flex-col gap-2 p-2.5 rounded-xl border transition-all ${
+                        isChecked
+                          ? 'bg-white border-indigo-200 shadow-xs'
+                          : 'bg-gray-100/70 border-transparent opacity-70'
+                      }`}
                     >
-                      {newStaff.useCustomPermissions ? 'Reset to Role Defaults' : 'Customize Permissions'}
-                    </button>
-                  </div>
-                </div>
-
-                {newStaff.useCustomPermissions && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-gray-200/60">
-                    {MODULE_DEFINITIONS.map(mod => {
-                      const Icon = mod.icon;
-                      const isChecked = Boolean(newStaff.permissions[mod.key]);
-                      return (
-                        <label
-                          key={mod.key}
-                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition-all cursor-pointer ${
-                            isChecked
-                              ? 'bg-white border-indigo-200 shadow-xs'
-                              : 'bg-gray-100/70 border-transparent opacity-60'
-                          }`}
-                        >
-                          <div className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out mt-0.5 ${isChecked ? 'bg-[#CCFF00]' : 'bg-gray-300'}`}>
-                            <span className={`pointer-events-none inline-block h-3 w-3 transform rounded-full shadow-sm ring-0 transition duration-200 ease-in-out ${isChecked ? 'translate-x-3 bg-black' : 'translate-x-0 bg-white'}`} />
-                          </div>
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={(e) => {
-                              setNewStaff(prev => ({
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <div className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out mt-0.5 ${isChecked ? 'bg-[#CCFF00]' : 'bg-gray-300'}`}>
+                          <span className={`pointer-events-none inline-block h-3 w-3 transform rounded-full shadow-sm ring-0 transition duration-200 ease-in-out ${isChecked ? 'translate-x-3 bg-black' : 'translate-x-0 bg-white'}`} />
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            setNewStaff(prev => ({
+                              ...prev,
+                              permissions: {
+                                ...prev.permissions,
+                                [mod.key]: e.target.checked
+                              }
+                            }));
+                          }}
+                          className="sr-only"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="font-bold text-gray-900 flex items-center gap-1 text-[11px]">
+                            <Icon size={12} className="text-indigo-600 shrink-0" />
+                            {mod.label}
+                          </span>
+                          <span className="text-[10px] text-gray-500 leading-tight block mt-0.5">
+                            {mod.desc}
+                          </span>
+                        </div>
+                      </label>
+                      <div className="flex items-center gap-1 pl-9" role="group" aria-label={`${mod.label} granular actions`}>
+                        {(['view', 'create', 'edit', 'delete'] as ModuleAction[]).map((actionKey) => {
+                          const shortLabel = actionKey === 'view' ? 'V' : actionKey === 'create' ? 'C' : actionKey === 'edit' ? 'E' : 'D';
+                          const active = grant[actionKey];
+                          return (
+                            <button
+                              key={actionKey}
+                              type="button"
+                              aria-pressed={active}
+                              title={`${actionKey.charAt(0).toUpperCase() + actionKey.slice(1)} permission for ${mod.label}`}
+                              onClick={() => setNewStaff(prev => ({
                                 ...prev,
-                                permissions: {
-                                  ...prev.permissions,
-                                  [mod.key]: e.target.checked
-                                }
-                              }));
-                            }}
-                            className="sr-only"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <span className="font-bold text-gray-900 flex items-center gap-1 text-[11px]">
-                              <Icon size={12} className="text-indigo-600 shrink-0" />
-                              {mod.label}
-                            </span>
-                            <span className="text-[10px] text-gray-500 leading-tight block mt-0.5">
-                              {mod.desc}
-                            </span>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
+                                permissions: toggleGrantAction(prev.permissions, prev.role, mod.key, actionKey)
+                              }))}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-black border cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-black text-[#CCFF00] border-black'
+                                  : 'bg-gray-50 text-gray-400 border-gray-200 hover:border-gray-300'
+                              }`}
+                            >
+                              {shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+            )}
+          </div>
 
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsAddUserModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-                <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-black shadow-md cursor-pointer">Provision Staff Account</button>
-              </div>
-            </form>
-          </motion.div>
-        </div>
-      )}
+          <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
+            <button type="button" onClick={() => setIsAddUserModalOpen(false)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+            <button type="submit" className="px-5 py-2.5 rounded-xl bg-[#CCFF00] hover:bg-[#b8e600] text-black font-black shadow-md cursor-pointer">Provision Staff Account</button>
+          </div>
+        </form>
+      </NativeModal>
 
       {/* 2. Edit Staff & Permissions Modal */}
-      {editingStaff && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-2xl w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
+      <NativeModal
+        isOpen={!!editingStaff}
+        onClose={() => setEditingStaff(null)}
+        titleId="edit-staff-modal-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-2xl w-full shadow-2xl border border-gray-100 max-h-[90dvh] overflow-y-auto"
+      >
+        {editingStaff && (
+          <>
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shadow-xs">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shadow-xs shrink-0">
                   <Edit3 size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-lg text-gray-900">Manage Staff & Permissions</h3>
+                  <h3 id="edit-staff-modal-title" className="font-extrabold text-lg text-gray-900">Manage Staff & Permissions</h3>
                   <span className="text-xs text-gray-400">Edit {editingStaff.fullName} ({editingStaff.email})</span>
                 </div>
               </div>
-              <button onClick={() => setEditingStaff(null)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
+              <button
+                type="button"
+                onClick={() => setEditingStaff(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
             </div>
 
             <form onSubmit={handleSaveEditStaff} className="space-y-4 text-xs">
@@ -1073,30 +1476,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Role</label>
-                  <select
+                  <CustomSelect
                     value={editingStaff.role}
-                    onChange={(e) => {
-                      const newRole = e.target.value as UserRole;
+                    onChange={(val) => {
+                      const newRole = val as UserRole;
+                      const prevDefaults = ROLE_DEFAULT_PERMISSIONS[editingStaff.role] || {};
+                      const currentPerms = editingStaff.permissions;
+                      const hasCustomOverrides = Boolean(
+                        currentPerms &&
+                        Object.keys(currentPerms).some(
+                          k => (currentPerms as any)[k] !== (prevDefaults as any)[k]
+                        )
+                      );
                       setEditingStaff({
                         ...editingStaff,
                         role: newRole,
-                        permissions: { ...ROLE_DEFAULT_PERMISSIONS[newRole] }
+                        permissions: hasCustomOverrides
+                          ? currentPerms
+                          : { ...ROLE_DEFAULT_PERMISSIONS[newRole] }
                       });
                     }}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none cursor-pointer focus:border-black font-semibold"
-                  >
-                    {ALL_ROLES.map(r => (
-                      <option key={r} value={r}>{r}</option>
-                    ))}
-                  </select>
+                    ariaLabel="Staff Role"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 font-semibold text-xs"
+                    options={ALL_ROLES.map(r => ({ value: r, label: r }))}
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Department</label>
-                  <input
-                    type="text"
-                    value={editingStaff.department || ''}
-                    onChange={(e) => setEditingStaff({ ...editingStaff, department: e.target.value })}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 outline-none focus:border-black font-semibold"
+                  <CustomSelect
+                    value={editingStaff.department || 'Operations'}
+                    onChange={(val) => setEditingStaff({ ...editingStaff, department: val })}
+                    ariaLabel="Staff Department"
+                    triggerClassName="bg-gray-50 border-gray-200 p-2.5 font-semibold text-xs"
+                    options={[
+                      { value: 'Executive', label: 'Executive' },
+                      { value: 'Engineering', label: 'Engineering' },
+                      { value: 'Sales & Growth', label: 'Sales & Growth' },
+                      { value: 'Finance', label: 'Finance' },
+                      { value: 'Operations', label: 'Operations' },
+                      { value: 'Product & Design', label: 'Product & Design' },
+                    ]}
                   />
                 </div>
                 <div>
@@ -1112,7 +1531,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
               </div>
 
               {/* Status Toggle */}
-              <div className="p-3 bg-gray-50 rounded-2xl border border-gray-100 flex items-center justify-between">
+              <div className="p-3 bg-gray-50 rounded-2xl border border-gray-100 flex items-center justify-between gap-2">
                 <div>
                   <span className="font-bold text-gray-900 block text-xs">Account Status</span>
                   <span className="text-[10px] text-gray-400">Suspended staff members cannot log in</span>
@@ -1120,7 +1539,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                 <button
                   type="button"
                   onClick={() => setEditingStaff({ ...editingStaff, isActive: !editingStaff.isActive })}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  aria-pressed={editingStaff.isActive !== false}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 ${
                     editingStaff.isActive !== false
                       ? 'bg-emerald-100 text-emerald-800'
                       : 'bg-rose-100 text-rose-800'
@@ -1133,7 +1553,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
 
               {/* Granular Permissions Editor */}
               <div className="p-4 bg-gray-50 rounded-2xl border border-gray-100 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="block font-bold text-gray-800 flex items-center gap-1.5">
                     <Shield size={14} className="text-emerald-600" /> Module Access Permissions
                   </label>
@@ -1155,54 +1575,83 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-gray-200/60">
                   {MODULE_DEFINITIONS.map(mod => {
                     const Icon = mod.icon;
-                    const isChecked = editingStaff.role === 'Super Admin' ||
-                      (editingStaff.permissions && typeof editingStaff.permissions[mod.key] === 'boolean'
-                        ? Boolean(editingStaff.permissions[mod.key])
-                        : Boolean(ROLE_DEFAULT_PERMISSIONS[editingStaff.role]?.[mod.key]));
+                    const isSuper = editingStaff.role === 'Super Admin';
+                    const grant = isSuper
+                      ? { view: true, create: true, edit: true, delete: true }
+                      : getGrantForModule(editingStaff.permissions, editingStaff.role, mod.key);
+                    const isChecked = isSuper || grant.view || grant.create || grant.edit || grant.delete;
 
                     return (
-                      <label
+                      <div
                         key={mod.key}
-                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition-all cursor-pointer ${
+                        className={`flex flex-col gap-2 p-2.5 rounded-xl border transition-all ${
                           isChecked
                             ? 'bg-white border-indigo-200 shadow-xs'
-                            : 'bg-gray-100/70 border-transparent opacity-60'
+                            : 'bg-gray-100/70 border-transparent opacity-70'
                         }`}
                       >
-                        <div className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out mt-0.5 ${isChecked ? 'bg-[#CCFF00]' : 'bg-gray-300'} ${editingStaff.role === 'Super Admin' ? 'opacity-50 cursor-not-allowed' : ''}`}>
-                          <span className={`pointer-events-none inline-block h-3 w-3 transform rounded-full shadow-sm ring-0 transition duration-200 ease-in-out ${isChecked ? 'translate-x-3 bg-black' : 'translate-x-0 bg-white'}`} />
+                        <label className="flex items-start gap-2.5 cursor-pointer">
+                          <div className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out mt-0.5 ${isChecked ? 'bg-[#CCFF00]' : 'bg-gray-300'} ${isSuper ? 'opacity-50 cursor-not-allowed' : ''}`}>
+                            <span className={`pointer-events-none inline-block h-3 w-3 transform rounded-full shadow-sm ring-0 transition duration-200 ease-in-out ${isChecked ? 'translate-x-3 bg-black' : 'translate-x-0 bg-white'}`} />
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={isSuper}
+                            onChange={(e) => {
+                              setEditingStaff({
+                                ...editingStaff,
+                                permissions: {
+                                  ...(editingStaff.permissions || ROLE_DEFAULT_PERMISSIONS[editingStaff.role]),
+                                  [mod.key]: e.target.checked
+                                }
+                              });
+                            }}
+                            className="sr-only"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold text-gray-900 flex items-center gap-1 text-[11px]">
+                              <Icon size={12} className="text-indigo-600 shrink-0" />
+                              {mod.label}
+                            </span>
+                            <span className="text-[10px] text-gray-500 leading-tight block mt-0.5">
+                              {mod.desc}
+                            </span>
+                          </div>
+                        </label>
+                        <div className="flex items-center gap-1 pl-9" role="group" aria-label={`${mod.label} granular actions`}>
+                          {(['view', 'create', 'edit', 'delete'] as ModuleAction[]).map((actionKey) => {
+                            const shortLabel = actionKey === 'view' ? 'V' : actionKey === 'create' ? 'C' : actionKey === 'edit' ? 'E' : 'D';
+                            const active = grant[actionKey];
+                            return (
+                              <button
+                                key={actionKey}
+                                type="button"
+                                disabled={isSuper}
+                                aria-pressed={active}
+                                title={`${actionKey.charAt(0).toUpperCase() + actionKey.slice(1)} permission for ${mod.label}`}
+                                onClick={() => setEditingStaff({
+                                  ...editingStaff,
+                                  permissions: toggleGrantAction(editingStaff.permissions, editingStaff.role, mod.key, actionKey)
+                                })}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-black border cursor-pointer transition-colors disabled:opacity-50 ${
+                                  active
+                                    ? 'bg-black text-[#CCFF00] border-black'
+                                    : 'bg-gray-50 text-gray-400 border-gray-200 hover:border-gray-300'
+                                }`}
+                              >
+                                {shortLabel}
+                              </button>
+                            );
+                          })}
                         </div>
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          disabled={editingStaff.role === 'Super Admin'}
-                          onChange={(e) => {
-                            setEditingStaff({
-                              ...editingStaff,
-                              permissions: {
-                                ...(editingStaff.permissions || ROLE_DEFAULT_PERMISSIONS[editingStaff.role]),
-                                [mod.key]: e.target.checked
-                              }
-                            });
-                          }}
-                          className="sr-only"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <span className="font-bold text-gray-900 flex items-center gap-1 text-[11px]">
-                            <Icon size={12} className="text-indigo-600 shrink-0" />
-                            {mod.label}
-                          </span>
-                          <span className="text-[10px] text-gray-500 leading-tight block mt-0.5">
-                            {mod.desc}
-                          </span>
-                        </div>
-                      </label>
+                      </div>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-gray-100 flex items-center justify-between">
+              <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1219,31 +1668,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                 </div>
               </div>
             </form>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* 3. Reset Password Modal */}
-      {staffForPasswordReset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-gray-100">
+      <NativeModal
+        isOpen={!!staffForPasswordReset}
+        onClose={() => setStaffForPasswordReset(null)}
+        titleId="reset-staff-password-title"
+        className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl border border-gray-100"
+      >
+        {staffForPasswordReset && (
+          <>
             <div className="flex items-center justify-between pb-4 border-b border-gray-100 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold shadow-xs">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold shadow-xs shrink-0">
                   <Key size={18} />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-base text-gray-900">Reset Staff Password</h3>
+                  <h3 id="reset-staff-password-title" className="font-extrabold text-base text-gray-900">Reset Staff Password</h3>
                   <span className="text-xs text-gray-400">For {staffForPasswordReset.fullName}</span>
                 </div>
               </div>
-              <button onClick={() => setStaffForPasswordReset(null)} className="p-1 text-gray-400 hover:text-black cursor-pointer"><X size={18} /></button>
+              <button
+                type="button"
+                onClick={() => setStaffForPasswordReset(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-black hover:bg-gray-100 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
             </div>
 
             <form onSubmit={handleExecuteResetPassword} className="space-y-4 text-xs">
               <div>
                 <span className="text-gray-500 block mb-1">Work Email:</span>
-                <strong className="text-gray-900 font-mono block bg-gray-50 p-2.5 rounded-xl border border-gray-100">
+                <strong className="text-gray-900 font-mono block bg-gray-50 p-2.5 rounded-xl border border-gray-100 break-all">
                   {staffForPasswordReset.email}
                 </strong>
               </div>
@@ -1265,12 +1726,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                     required
                     value={resetNewPassword}
                     onChange={(e) => setResetNewPassword(e.target.value)}
-                    placeholder="Enter new password (min 6 characters)"
+                    minLength={8}
+                    placeholder="Enter new password (min 8 characters)"
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl pl-3 pr-10 py-2.5 text-xs outline-none focus:border-black font-mono"
                   />
                   <button
                     type="button"
                     onClick={() => setShowResetPassword(!showResetPassword)}
+                    aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showResetPassword}
                     className="absolute right-3 text-gray-400 hover:text-black cursor-pointer"
                   >
                     {showResetPassword ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -1278,33 +1742,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ store, onNavigate })
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+              <div className="pt-3 border-t border-gray-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
                 <button type="button" onClick={() => setStaffForPasswordReset(null)} className="px-4 py-2.5 rounded-xl border border-gray-200 font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-black text-white font-bold shadow-md cursor-pointer">Update Password</button>
               </div>
             </form>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
 
       {/* 4. Delete Confirmation Modal */}
-      {staffToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-gray-100 text-center">
+      <NativeModal
+        isOpen={!!staffToDelete}
+        onClose={() => setStaffToDelete(null)}
+        titleId="delete-staff-modal-title"
+        className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-gray-100 text-center"
+      >
+        {staffToDelete && (
+          <>
             <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
               <Trash2 size={24} />
             </div>
-            <h3 className="font-extrabold text-lg text-gray-900 mb-2">Remove Staff Member?</h3>
+            <h3 id="delete-staff-modal-title" className="font-extrabold text-lg text-gray-900 mb-2">Remove Staff Member?</h3>
             <p className="text-xs text-gray-500 mb-6 leading-relaxed">
               Are you sure you want to remove <strong>{staffToDelete.fullName}</strong> ({staffToDelete.email})? This staff account and role permissions will be removed from the MySQL database.
             </p>
             <div className="flex gap-2">
-              <button onClick={() => setStaffToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
-              <button onClick={handleConfirmDeleteStaff} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Confirm Remove</button>
+              <button type="button" onClick={() => setStaffToDelete(null)} className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">Cancel</button>
+              <button type="button" onClick={handleConfirmDeleteStaff} className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md cursor-pointer">Confirm Remove</button>
             </div>
-          </motion.div>
-        </div>
-      )}
+          </>
+        )}
+      </NativeModal>
     </div>
   );
 };

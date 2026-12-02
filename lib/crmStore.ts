@@ -5,17 +5,25 @@ import { apiClient } from './apiClient';
 import { crmService } from './crmService';
 import { authService } from './authService';
 import { toast } from './toastStore';
+import { DEFAULT_COMPANY_SETTINGS, computeCurrencyBreakdown, convertToBaseInr, isCollectibleInvoice } from './crmHelpers';
+import { setActiveBrandConfig } from './pdfTemplates';
 import {
   UserProfile, UserRole, Lead, LeadStatus, LeadActivity, LeadActivityType, Client, Project, ProjectMilestone,
   ProjectStatus, Task, TaskStatus, Invoice, Payment, Expense, Agreement, DocumentItem,
   CredentialVaultItem, CalendarEvent, NotificationItem, AuditLog, Priority,
-  InvoiceStatus, ExpenseCategory, AgreementStatus, CrmModuleKey, ModulePermissions, ROLE_DEFAULT_PERMISSIONS,
+  InvoiceStatus, ExpenseCategory, AgreementStatus, CrmModuleKey, ModuleAction, ModulePermissions, ROLE_DEFAULT_PERMISSIONS, hasActionPermission,
   ProjectIssue, IssueStatus, IssueType, IssuePriority,
   Partner, PartnerReferral, PartnerPayout, ClientDocument,
-  Quotation, QuotationItem, QuotationStatus,
+  Quotation, QuotationItem, QuotationStatus, CompanySettings,
   PartnerEodReport, DemoBookingRequest, PartnerGametapeReview,
-  AgxProductCategory, LeadStageSop, QualificationChecklist
+  AgxProductCategory, LeadStageSop, QualificationChecklist,
+  AgreementTemplate, AgreementFieldSchema, AgreementTemplateBody
 } from '../types/crm';
+
+export function isSettledPaymentStatus(status?: string): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  return s !== 'pending' && s !== 'overdue' && s !== 'refunded';
+}
 
 export const DEFAULT_ADMIN_USER: UserProfile = {
   id: '00000000-0000-0000-0000-000000000001',
@@ -25,201 +33,23 @@ export const DEFAULT_ADMIN_USER: UserProfile = {
   avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
   department: 'Leadership',
   isActive: true,
-  passwordHash: 'agx@2026',
   permissions: ROLE_DEFAULT_PERMISSIONS['Super Admin']
 };
 
-export const ROHIT_USER: UserProfile = {
-  id: '00000000-0000-0000-0000-000000000006',
-  email: 'rohit@agxperience.com',
-  fullName: 'Rohit Sankpal',
-  role: 'Developer',
-  avatarUrl: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
-  department: 'Engineering',
-  isActive: true,
-  passwordHash: 'agx@2026',
-  permissions: ROLE_DEFAULT_PERMISSIONS['Developer']
-};
-
-export const INITIAL_USERS: UserProfile[] = [DEFAULT_ADMIN_USER, ROHIT_USER];
-
-export const INITIAL_PARTNERS: Partner[] = [
-  {
-    id: 'part-00000000-0000-0000-0000-000000000001',
-    name: 'Abhinav',
-    email: 'abhinav@agxperience.com',
-    company: 'AGXperience Partners',
-    phone: '+91 98765 43210',
-    referralCode: 'AGX-ABHI-2124',
-    commissionRate: 0.10,
-    status: 'Active',
-    payoutMethod: 'UPI',
-    payoutDetails: {
-      upiId: 'abhinav@okhdfcbank',
-      notifyOnWhatsApp: true,
-      autoPayoutThreshold: 1000
-    },
-    totalEarnings: 0,
-    paidEarnings: 0,
-    pendingEarnings: 0,
-    createdAt: '2026-08-01 00:00:00',
-    updatedAt: '2026-08-01 00:00:00'
-  }
+const LEGACY_STORAGE_KEYS = [
+  'team_members', 'leads', 'clients', 'projects', 'tasks', 'invoices', 'quotations',
+  'payments', 'expenses', 'agreements', 'documents', 'credentials', 'events',
+  'notifications', 'audit_logs', 'issues', 'partners', 'partner_referrals',
+  'partner_payouts', 'partner_eod_reports', 'demo_booking_requests', 'gametape_reviews',
+  'tombstones'
 ];
 
-export const INITIAL_LEADS: Lead[] = [
-  {
-    id: '10000000-0000-0000-0000-000000000001',
-    name: 'Sarah Jenkins',
-    company: 'Apex Logistics Inc.',
-    phone: '+1 (555) 382-9012',
-    email: 'sjenkins@apexlogistics.io',
-    whatsapp: '+15553829012',
-    location: 'Chicago, USA',
-    interestedService: 'AI Customer Support & Dispatch Automation',
-    estimatedDealValue: 125000,
-    probability: 80,
-    source: 'Website',
-    assignedTo: 'Taylor Vance',
-    priority: 'High',
-    status: 'NEGOTIATION',
-    notes: 'Needs webhook integration with TMS and WhatsApp alert triggers for fleet drivers.',
-    activities: [],
-    createdAt: '2026-08-01 00:00:00',
-    updatedAt: '2026-08-01 00:00:00'
-  }
-];
-
-export const INITIAL_CLIENTS: Client[] = [
-  {
-    id: '20000000-0000-0000-0000-000000000001',
-    name: 'Karan Mehta',
-    company: 'Shrawello Systems',
-    phone: '+91 98450 12345',
-    email: 'karan@shrawello.com',
-    website: 'https://shrawello.com',
-    address: 'Bengaluru, Karnataka, India',
-    industry: 'Enterprise E-Commerce',
-    gstTaxId: '29ABCDE1234F1Z5',
-    accountManager: 'Abhinav',
-    totalValue: 250000,
-    totalPaid: 150000,
-    outstandingAmount: 100000,
-    source: 'Direct Referral',
-    notes: 'Long-term enterprise partner for AI automated search and voice agents.',
-    status: 'Active',
-    createdAt: '2026-08-01 00:00:00',
-    updatedAt: '2026-08-01 00:00:00'
-  }
-];
-
-export const INITIAL_PROJECTS: Project[] = [
-  {
-    id: '30000000-0000-0000-0000-000000000001',
-    name: 'AI Voice Agent & Support Pipeline',
-    clientId: '20000000-0000-0000-0000-000000000001',
-    clientName: 'Shrawello Systems',
-    serviceType: 'Custom AI Agent',
-    projectManager: 'Michael Andrew',
-    assignedTeam: ['Natalia Varnan', 'Abhinav'],
-    startDate: '2026-08-01',
-    dueDate: '2026-09-15',
-    projectValue: 250000,
-    receivedAmount: 150000,
-    pendingAmount: 100000,
-    status: 'IN PROGRESS',
-    priority: 'High',
-    progress: 65,
-    description: 'Deploying ultra-low latency voicebot using LiveKit WebRTC and ElevenLabs with LangChain tool calling.',
-    milestones: [],
-    portalToken: 'prj_sec_shrawello_8f9a2b',
-    portalEnabled: true,
-    createdAt: '2026-08-01 00:00:00',
-    updatedAt: '2026-08-01 00:00:00'
-  }
-];
-
-export const INITIAL_TASKS: Task[] = [];
-export const INITIAL_INVOICES: Invoice[] = [];
-export const INITIAL_QUOTATIONS: Quotation[] = [];
-export const INITIAL_PAYMENTS: Payment[] = [];
-export const INITIAL_EXPENSES: Expense[] = [];
-export const INITIAL_AGREEMENTS: Agreement[] = [];
-export const INITIAL_DOCUMENTS: DocumentItem[] = [];
-export const INITIAL_CREDENTIALS: CredentialVaultItem[] = [];
-export const INITIAL_EVENTS: CalendarEvent[] = [];
-export const INITIAL_NOTIFICATIONS: NotificationItem[] = [];
-export const INITIAL_AUDIT_LOGS: AuditLog[] = [];
-export const INITIAL_ISSUES: ProjectIssue[] = [];
-export const INITIAL_PARTNER_REFERRALS: PartnerReferral[] = [];
-export const INITIAL_PARTNER_PAYOUTS: PartnerPayout[] = [];
-export const INITIAL_PARTNER_EOD_REPORTS: PartnerEodReport[] = [];
-export const INITIAL_DEMO_BOOKING_REQUESTS: DemoBookingRequest[] = [];
-export const INITIAL_GAMETAPE_REVIEWS: PartnerGametapeReview[] = [];
-
-const STORAGE_PREFIX = 'agx_crm_';
-const TOMBSTONE_STORAGE_KEY = 'agx_crm_tombstones';
-
-export const getTombstones = (): Set<string> => {
+function purgeLegacyEntityLocalStorage() {
+  if (typeof window === 'undefined') return;
   try {
-    if (typeof window === 'undefined') return new Set();
-    const raw = localStorage.getItem(TOMBSTONE_STORAGE_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return new Set(Array.isArray(arr) ? arr : []);
-  } catch (_) {
-    return new Set();
-  }
-};
-
-export const recordTombstone = (id: string) => {
-  if (!id) return;
-  try {
-    if (typeof window === 'undefined') return;
-    const set = getTombstones();
-    set.add(id);
-    const arr = Array.from(set).slice(-500);
-    localStorage.setItem(TOMBSTONE_STORAGE_KEY, JSON.stringify(arr));
+    LEGACY_STORAGE_KEYS.forEach((k) => localStorage.removeItem(`agx_crm_${k}`));
+    localStorage.removeItem('agx_offline_leads');
   } catch (_) {}
-};
-
-function loadFromStorage<T>(key: string, fallback: T): T {
-  try {
-    const item = localStorage.getItem(STORAGE_PREFIX + key);
-    if (item === null || item === undefined) return fallback;
-    const parsed = JSON.parse(item);
-    if (Array.isArray(fallback)) {
-      if (!Array.isArray(parsed)) return fallback;
-      const tombstones = getTombstones();
-      const cleaned = parsed.filter((entry: any) => entry && typeof entry === 'object' && (!entry.id || !tombstones.has(entry.id)));
-      if (key === 'projects') {
-        return cleaned.map((p: any) => ({
-          ...p,
-          portalToken: p.portalToken || `prj_sec_${(p.name || 'proj').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8)}_${p.id.slice(0, 6)}`,
-          portalEnabled: p.portalEnabled !== undefined ? p.portalEnabled : true
-        })) as unknown as T;
-      }
-      return cleaned as unknown as T;
-    }
-    if (fallback && typeof fallback === 'object') {
-      return ((parsed && typeof parsed === 'object') ? { ...fallback, ...parsed } : fallback) as T;
-    }
-    return (parsed ?? fallback) as T;
-  } catch (e) {
-    return fallback;
-  }
-}
-
-function saveToStorage<T>(key: string, data: T) {
-  try {
-    localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(data));
-  } catch (e: any) {
-    if (e?.name === 'QuotaExceededError') {
-      console.warn(`[Storage] LocalStorage quota exceeded saving "${key}". Evicting non-critical cache.`);
-    } else {
-      console.error('Failed to save to storage', e);
-    }
-  }
 }
 
 export function generateUUID(): string {
@@ -266,36 +96,57 @@ export function generateUniqueQuotationNumber(existing: { quotationNumber?: stri
 // Global hook & store state
 function useCrmStoreInternal() {
   const convertingLeadIdsRef = useRef<Set<string>>(new Set());
-  const [currentUser, setCurrentUser] = useState<UserProfile>(() => 
-    authService.getStaffSession() || loadFromStorage('current_user', DEFAULT_ADMIN_USER)
+  const inMemoryTombstonesRef = useRef<Set<string>>(new Set());
+  const recordTombstone = useCallback((id: string) => {
+    if (id) inMemoryTombstonesRef.current.add(id);
+  }, []);
+
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() =>
+    authService.getStaffSession() || null
   );
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => 
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
     Boolean(authService.getStaffSession())
   );
-  const [teamMembers, setTeamMembers] = useState<UserProfile[]>(() => 
-    loadFromStorage('team_members', INITIAL_USERS)
-  );
-  const [leads, setLeads] = useState<Lead[]>(() => loadFromStorage('leads', INITIAL_LEADS));
-  const [clients, setClients] = useState<Client[]>(() => loadFromStorage('clients', INITIAL_CLIENTS));
-  const [projects, setProjects] = useState<Project[]>(() => loadFromStorage('projects', INITIAL_PROJECTS));
-  const [tasks, setTasks] = useState<Task[]>(() => loadFromStorage('tasks', INITIAL_TASKS));
-  const [invoices, setInvoices] = useState<Invoice[]>(() => loadFromStorage('invoices', INITIAL_INVOICES));
-  const [quotations, setQuotations] = useState<Quotation[]>(() => loadFromStorage('quotations', INITIAL_QUOTATIONS));
-  const [payments, setPayments] = useState<Payment[]>(() => loadFromStorage('payments', INITIAL_PAYMENTS));
-  const [expenses, setExpenses] = useState<Expense[]>(() => loadFromStorage('expenses', INITIAL_EXPENSES));
-  const [agreements, setAgreements] = useState<Agreement[]>(() => loadFromStorage('agreements', INITIAL_AGREEMENTS));
-  const [documents, setDocuments] = useState<DocumentItem[]>(() => loadFromStorage('documents', INITIAL_DOCUMENTS));
-  const [credentials, setCredentials] = useState<CredentialVaultItem[]>(() => loadFromStorage('credentials', INITIAL_CREDENTIALS));
-  const [events, setEvents] = useState<CalendarEvent[]>(() => loadFromStorage('events', INITIAL_EVENTS));
-  const [notifications, setNotifications] = useState<NotificationItem[]>(() => loadFromStorage('notifications', INITIAL_NOTIFICATIONS));
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => loadFromStorage('audit_logs', INITIAL_AUDIT_LOGS));
-  const [issues, setIssues] = useState<ProjectIssue[]>(() => loadFromStorage('issues', INITIAL_ISSUES));
-  const [partners, setPartners] = useState<Partner[]>(() => loadFromStorage('partners', INITIAL_PARTNERS));
-  const [partnerReferrals, setPartnerReferrals] = useState<PartnerReferral[]>(() => loadFromStorage('partner_referrals', INITIAL_PARTNER_REFERRALS));
-  const [partnerPayouts, setPartnerPayouts] = useState<PartnerPayout[]>(() => loadFromStorage('partner_payouts', INITIAL_PARTNER_PAYOUTS));
-  const [partnerEodReports, setPartnerEodReports] = useState<PartnerEodReport[]>(() => loadFromStorage('partner_eod_reports', INITIAL_PARTNER_EOD_REPORTS));
-  const [demoBookingRequests, setDemoBookingRequests] = useState<DemoBookingRequest[]>(() => loadFromStorage('demo_booking_requests', INITIAL_DEMO_BOOKING_REQUESTS));
-  const [gametapeReviews, setGametapeReviews] = useState<PartnerGametapeReview[]>(() => loadFromStorage('gametape_reviews', INITIAL_GAMETAPE_REVIEWS));
+  const [teamMembers, setTeamMembers] = useState<UserProfile[]>([]);
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [agreements, setAgreements] = useState<Agreement[]>([]);
+  const [agreementTemplates, setAgreementTemplates] = useState<AgreementTemplate[]>([]);
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [credentials, setCredentials] = useState<CredentialVaultItem[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [issues, setIssues] = useState<ProjectIssue[]>([]);
+  const [partners, setPartners] = useState<Partner[]>([]);
+  const [partnerReferrals, setPartnerReferrals] = useState<PartnerReferral[]>([]);
+  const [partnerPayouts, setPartnerPayouts] = useState<PartnerPayout[]>([]);
+  const [companySettings, setCompanySettingsState] = useState<CompanySettings>(DEFAULT_COMPANY_SETTINGS);
+
+  const updateCompanySettings = useCallback((updates: Partial<CompanySettings>) => {
+    setCompanySettingsState(prev => {
+      const next: CompanySettings = {
+        ...prev,
+        ...updates,
+        fxRates: { ...(prev.fxRates || DEFAULT_COMPANY_SETTINGS.fxRates), ...(updates.fxRates || {}) },
+        updatedAt: new Date().toISOString(),
+      };
+      setActiveBrandConfig(next);
+      crmService.saveCompanySettings(next).catch((err) => {
+        console.warn('[CompanySettings Sync Notice]', err?.message);
+      });
+      return next;
+    });
+  }, []);
+  const [partnerEodReports, setPartnerEodReports] = useState<PartnerEodReport[]>([]);
+  const [demoBookingRequests, setDemoBookingRequests] = useState<DemoBookingRequest[]>([]);
+  const [gametapeReviews, setGametapeReviews] = useState<PartnerGametapeReview[]>([]);
 
   // Connection & sync state
   const [isMySQLConnected, setIsMySQLConnected] = useState(true);
@@ -304,209 +155,233 @@ function useCrmStoreInternal() {
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  // Retain active session identity and team members in local storage (guarded when authenticated)
   useEffect(() => {
-    if (isAuthenticated && currentUser) {
-      saveToStorage('current_user', currentUser);
-    }
-  }, [currentUser, isAuthenticated]);
-  useEffect(() => saveToStorage('team_members', teamMembers), [teamMembers]);
-  useEffect(() => saveToStorage('leads', leads), [leads]);
-  useEffect(() => saveToStorage('clients', clients), [clients]);
-  useEffect(() => saveToStorage('projects', projects), [projects]);
-  useEffect(() => saveToStorage('tasks', tasks), [tasks]);
-  useEffect(() => saveToStorage('invoices', invoices), [invoices]);
-  useEffect(() => saveToStorage('quotations', quotations), [quotations]);
-  useEffect(() => saveToStorage('payments', payments), [payments]);
-  useEffect(() => saveToStorage('expenses', expenses), [expenses]);
-  useEffect(() => saveToStorage('agreements', agreements), [agreements]);
-  useEffect(() => saveToStorage('documents', documents), [documents]);
-  useEffect(() => saveToStorage('credentials', credentials), [credentials]);
-  useEffect(() => saveToStorage('events', events), [events]);
-  useEffect(() => saveToStorage('notifications', notifications), [notifications]);
-  useEffect(() => saveToStorage('audit_logs', auditLogs), [auditLogs]);
-  useEffect(() => saveToStorage('issues', issues), [issues]);
-  useEffect(() => saveToStorage('partners', partners), [partners]);
-  useEffect(() => saveToStorage('partner_referrals', partnerReferrals), [partnerReferrals]);
-  useEffect(() => saveToStorage('partner_payouts', partnerPayouts), [partnerPayouts]);
-  useEffect(() => saveToStorage('partner_eod_reports', partnerEodReports), [partnerEodReports]);
-  useEffect(() => saveToStorage('demo_booking_requests', demoBookingRequests), [demoBookingRequests]);
-  useEffect(() => saveToStorage('gametape_reviews', gametapeReviews), [gametapeReviews]);
-
-  // Synchronize authentication changes across components and storage
-  useEffect(() => {
-    const unsub = authService.onAuthStateChange((event, data) => {
-      if (event === 'SIGNED_IN' && data) {
-        setCurrentUser(data);
-        setIsAuthenticated(true);
-      } else if (event === 'SIGNED_OUT') {
-        setCurrentUser(DEFAULT_ADMIN_USER);
-        setIsAuthenticated(false);
-      }
-    });
-    return () => {
-      if (typeof unsub === 'function') unsub();
-    };
+    purgeLegacyEntityLocalStorage();
   }, []);
 
-  // Cloud Data Loader
+  // Cloud Data Loader (100% Authoritative MySQL)
   const refreshFromCloud = useCallback(async (silent = false) => {
     try {
       if (!silent) setIsSyncing(true);
       const data = await crmService.fetchAllData();
 
-      const mergeWithLocal = <T extends { id: string; createdAt?: string }>(cloudItems: T[] | undefined, prev: T[]): T[] => {
+      const mergeWithOptimistic = <T extends { id: string; createdAt?: string }>(cloudItems: T[] | undefined, prev: T[]): T[] => {
         if (!cloudItems) return prev;
-        const tombstones = getTombstones();
+        const tombstones = inMemoryTombstonesRef.current;
         const validCloudItems = cloudItems.filter(item => !tombstones.has(item.id));
-        if (validCloudItems.length === 0 && prev.length > 0) {
-          return prev.filter(item => !tombstones.has(item.id));
-        }
         const cloudIds = new Set(validCloudItems.map(item => item.id));
         const now = Date.now();
-        // Only keep local-only items that are not tombstoned and were created within the last 15 seconds or explicitly marked temporary
-        const localOnly = prev.filter(item => {
+        // Preserve in-flight optimistic items created within the last 10 seconds until confirmed in MySQL
+        const inFlight = prev.filter(item => {
           if (cloudIds.has(item.id) || tombstones.has(item.id)) return false;
           if (item.id.startsWith('temp_') || (item as any)._isOptimistic) return true;
           if (item.createdAt) {
             const ageMs = now - new Date(item.createdAt).getTime();
-            return ageMs >= 0 && ageMs < 15000;
+            return ageMs >= 0 && ageMs < 10000;
           }
           return false;
         });
-        return [...validCloudItems, ...localOnly];
+        return [...validCloudItems, ...inFlight];
       };
 
-      if (data.profiles !== undefined && data.profiles.length > 0) setTeamMembers(data.profiles);
-      if (data.leads !== undefined) setLeads(prev => mergeWithLocal(data.leads, prev));
-      if (data.clients !== undefined) setClients(prev => mergeWithLocal(data.clients, prev));
-      if (data.projects !== undefined) setProjects(prev => mergeWithLocal(data.projects, prev));
-      if (data.tasks !== undefined) setTasks(prev => mergeWithLocal(data.tasks, prev));
-      if (data.invoices !== undefined) setInvoices(prev => mergeWithLocal(data.invoices, prev));
-      if ((data as any).quotations !== undefined) setQuotations(prev => mergeWithLocal((data as any).quotations, prev));
-      if (data.payments !== undefined) setPayments(prev => mergeWithLocal(data.payments, prev));
-      if (data.expenses !== undefined) setExpenses(prev => mergeWithLocal(data.expenses, prev));
-      if (data.agreements !== undefined) setAgreements(prev => mergeWithLocal(data.agreements, prev));
-      if (data.documents !== undefined) setDocuments(prev => mergeWithLocal(data.documents, prev));
-      if (data.credentials !== undefined) setCredentials(prev => mergeWithLocal(data.credentials, prev));
-      if (data.events !== undefined) setEvents(prev => mergeWithLocal(data.events, prev));
-      if (data.notifications !== undefined) setNotifications(prev => mergeWithLocal(data.notifications, prev));
-      if (data.auditLogs !== undefined) setAuditLogs(prev => mergeWithLocal(data.auditLogs, prev));
-      if ((data as any).partners !== undefined) setPartners(prev => mergeWithLocal((data as any).partners, prev));
-      if ((data as any).partnerReferrals !== undefined) setPartnerReferrals(prev => mergeWithLocal((data as any).partnerReferrals, prev));
-      if ((data as any).partnerPayouts !== undefined) setPartnerPayouts(prev => mergeWithLocal((data as any).partnerPayouts, prev));
-      if ((data as any).partnerEodReports !== undefined) setPartnerEodReports(prev => mergeWithLocal((data as any).partnerEodReports, prev));
+      if (data.profiles !== undefined) setTeamMembers(data.profiles);
+      if (data.leads !== undefined) setLeads(prev => mergeWithOptimistic(data.leads, prev));
+      if (data.clients !== undefined) setClients(prev => mergeWithOptimistic(data.clients, prev));
+      if (data.projects !== undefined) setProjects(prev => mergeWithOptimistic(data.projects, prev));
+      if (data.tasks !== undefined) setTasks(prev => mergeWithOptimistic(data.tasks, prev));
+      if (data.invoices !== undefined) setInvoices(prev => mergeWithOptimistic(data.invoices, prev));
+      if ((data as any).quotations !== undefined) setQuotations(prev => mergeWithOptimistic((data as any).quotations, prev));
+      if (data.payments !== undefined) setPayments(prev => mergeWithOptimistic(data.payments, prev));
+      if (data.expenses !== undefined) setExpenses(prev => mergeWithOptimistic(data.expenses, prev));
+      if (data.agreements !== undefined) setAgreements(prev => mergeWithOptimistic(data.agreements, prev));
+      if ((data as any).agreementTemplates !== undefined) setAgreementTemplates(prev => mergeWithOptimistic((data as any).agreementTemplates, prev));
+      if (data.documents !== undefined) setDocuments(prev => mergeWithOptimistic(data.documents, prev));
+      if (data.credentials !== undefined) setCredentials(prev => mergeWithOptimistic(data.credentials, prev));
+      if (data.events !== undefined) setEvents(prev => mergeWithOptimistic(data.events, prev));
+      if (data.notifications !== undefined) setNotifications(prev => mergeWithOptimistic(data.notifications, prev));
+      if (data.auditLogs !== undefined) setAuditLogs(prev => mergeWithOptimistic(data.auditLogs, prev));
+      if ((data as any).partners !== undefined) setPartners(prev => mergeWithOptimistic((data as any).partners, prev));
+      if ((data as any).partnerReferrals !== undefined) setPartnerReferrals(prev => mergeWithOptimistic((data as any).partnerReferrals, prev));
+      if ((data as any).partnerPayouts !== undefined) setPartnerPayouts(prev => mergeWithOptimistic((data as any).partnerPayouts, prev));
+      if ((data as any).partnerEodReports !== undefined) setPartnerEodReports(prev => mergeWithOptimistic((data as any).partnerEodReports, prev));
+      if ((data as any).demoBookingRequests !== undefined) setDemoBookingRequests(prev => mergeWithOptimistic((data as any).demoBookingRequests, prev));
+      if ((data as any).gametapeReviews !== undefined) setGametapeReviews(prev => mergeWithOptimistic((data as any).gametapeReviews, prev));
 
       if ((data as any).issues !== undefined) {
-        setIssues(prev => mergeWithLocal((data as any).issues, prev));
+        setIssues(prev => mergeWithOptimistic((data as any).issues, prev));
       } else {
         const cloudIssues = await crmService.fetchAllIssues();
         if (cloudIssues !== undefined) {
-          setIssues(prev => mergeWithLocal(cloudIssues, prev));
+          setIssues(prev => mergeWithOptimistic(cloudIssues, prev));
         }
       }
+
+      crmService.getCompanySettings().then((remoteSettings) => {
+        if (remoteSettings && typeof remoteSettings === 'object') {
+          setCompanySettingsState(prev => {
+            const merged: CompanySettings = {
+              ...DEFAULT_COMPANY_SETTINGS,
+              ...prev,
+              ...remoteSettings,
+              fxRates: {
+                ...DEFAULT_COMPANY_SETTINGS.fxRates,
+                ...(prev.fxRates || {}),
+                ...(remoteSettings.fxRates || {})
+              }
+            };
+            setActiveBrandConfig(merged);
+            return merged;
+          });
+        }
+      }).catch(() => {});
 
       const isLiveDb = Boolean((data as any).mysqlConnected);
       setIsMySQLConnected(isLiveDb);
       setLastSyncedAt(new Date());
       setSyncError(null);
-      if (!silent) {
-        toast.success(
-          isLiveDb ? 'Synced with MySQL Database' : 'Synced with Persistent Local Storage',
-          isLiveDb ? 'All CRM tables are up to date on cloud.' : 'All CRM records active in local persistent storage.'
-        );
-      }
-
-      // Auto-reconcile local offline partner referrals with MySQL
-      if (isLiveDb && typeof window !== 'undefined') {
-        try {
-          const cloudReferralIds = new Set(((data as any).partnerReferrals || []).map((r: any) => r.id));
-          const localReferralsRaw = localStorage.getItem('agx_crm_partner_referrals');
-          if (localReferralsRaw) {
-            const localReferrals: PartnerReferral[] = JSON.parse(localReferralsRaw);
-            const unsyncedReferrals = localReferrals.filter(r => r.id && !cloudReferralIds.has(r.id) && !getTombstones().has(r.id));
-            if (unsyncedReferrals.length > 0) {
-              console.log(`[Auto-Sync] Uploading ${unsyncedReferrals.length} local prospect(s) to MySQL...`);
-              for (const ref of unsyncedReferrals) {
-                await apiClient.post('/crm/partner-referrals', {
-                  id: ref.id,
-                  partner_id: ref.partnerId,
-                  client_name: ref.clientName,
-                  client_email: ref.clientEmail || null,
-                  client_phone: ref.clientPhone || null,
-                  company: ref.company || null,
-                  city: ref.city || null,
-                  project_type: ref.projectType || 'AI Automation',
-                  product_category: ref.productCategory || null,
-                  budget_range: ref.budgetRange || null,
-                  sop_stage: ref.sopStage || 'Prospect Identified',
-                  problem_identified: ref.problemIdentified || null,
-                  current_process: ref.currentProcess || null,
-                  deal_value: ref.dealValue || 0,
-                  total_paid: ref.totalPaid || 0,
-                  cash_collected_amount: ref.cashCollectedAmount || ref.totalPaid || 0,
-                  pending_payment: ref.pendingPayment || 0,
-                  deal_status: ref.dealStatus || 'NEW',
-                  payment_status: ref.paymentStatus || 'Pending',
-                  commission_rate: ref.commissionRate || 0.10,
-                  commission_earned: ref.commissionEarned || 0,
-                  commission_paid: ref.commissionPaid || 0,
-                  next_action: ref.nextAction || null,
-                  next_follow_up_date: ref.nextFollowUpDate || null,
-                  follow_up_cadence_day: ref.followUpCadenceDay || 1,
-                  qualification: ref.qualification ? JSON.stringify(ref.qualification) : null,
-                  notes: ref.notes || null,
-                  created_at: ref.createdAt
-                });
-              }
-              console.log(`[Auto-Sync] All ${unsyncedReferrals.length} local prospect(s) successfully persisted into MySQL.`);
-            }
-          }
-        } catch (syncErr) {
-          console.warn('[Auto-Sync] Error reconciling local referrals with MySQL:', syncErr);
-        }
-      }
-
-      // Resilient auto-drain of offline leads queue
-      try {
-        if (typeof window !== 'undefined') {
-          const rawOffline = localStorage.getItem('agx_offline_leads');
-          if (rawOffline) {
-            const queuedLeads: any[] = JSON.parse(rawOffline);
-            if (Array.isArray(queuedLeads) && queuedLeads.length > 0) {
-              console.log(`[Auto-Drain] Syncing ${queuedLeads.length} queued offline lead(s)...`);
-              for (const ql of queuedLeads) {
-                const { queuedAt, ...leadPayload } = ql;
-                await crmService.createLead(leadPayload);
-              }
-              localStorage.removeItem('agx_offline_leads');
-              toast.success('Offline Queue Processed', `${queuedLeads.length} queued inbound lead(s) synchronized.`);
-            }
-          }
-        }
-      } catch (drainErr) {
-        console.warn('Offline leads auto-drain warning:', drainErr);
+      if (!silent && isLiveDb) {
+        toast.success('Synced with MySQL Database', 'All CRM tables are up to date.');
       }
     } catch (err: any) {
-      console.warn('MySQL fetch error, maintaining local state:', err);
+      console.error('MySQL fetch error:', err);
       setIsMySQLConnected(false);
       setSyncError(err?.message || 'Failed to sync with MySQL database');
-      if (!silent) toast.error('Cloud Sync Error', 'Operating in local cache fallback mode.');
+      if (!silent) toast.error('MySQL Sync Failed', err?.message || 'Unable to load records from MySQL.');
     } finally {
       setIsLoading(false);
       setIsSyncing(false);
     }
   }, []);
 
-  // Initial mount: load data from MySQL & subscribe to realtime
-  useEffect(() => {
+  const handleSyncFailure = useCallback((actionLabel: string, err: any) => {
+    console.error(`[MySQL Sync Error] ${actionLabel}:`, err);
+    toast.error(`${actionLabel} Failed`, err?.message || 'Changes could not be saved to MySQL database.');
     refreshFromCloud(true);
+  }, [refreshFromCloud]);
+
+  const batchMutateRecords = useCallback(async (
+    moduleName: 'clients' | 'projects' | 'tasks' | 'invoices' | 'expenses' | 'issues' | 'documents' | 'leads',
+    ids: string[],
+    action: 'update' | 'delete',
+    patch?: Record<string, any>
+  ) => {
+    const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+    if (cleanIds.length === 0) return { success: false, count: 0 };
+    const idSet = new Set(cleanIds);
+
+    if (action === 'delete') {
+      cleanIds.forEach(id => inMemoryTombstonesRef.current.add(id));
+    }
+
+    const applyLocal = <T extends { id: string }>(setter: React.Dispatch<React.SetStateAction<T[]>>) => {
+      setter(prev => action === 'delete'
+        ? prev.filter(item => !idSet.has(item.id))
+        : prev.map(item => (idSet.has(item.id) ? { ...item, ...(patch || {}) } : item))
+      );
+    };
+
+    if (moduleName === 'clients') applyLocal(setClients);
+    else if (moduleName === 'projects') applyLocal(setProjects);
+    else if (moduleName === 'tasks') applyLocal(setTasks);
+    else if (moduleName === 'invoices') applyLocal(setInvoices);
+    else if (moduleName === 'expenses') applyLocal(setExpenses);
+    else if (moduleName === 'issues') applyLocal(setIssues);
+    else if (moduleName === 'documents') applyLocal(setDocuments);
+    else if (moduleName === 'leads') applyLocal(setLeads);
+
+    try {
+      const result = await crmService.batchMutate(moduleName, { ids: cleanIds, action, patch });
+      if (!result.success) {
+        throw new Error(result.error || 'Batch operation failed');
+      }
+      const auditEntityMap: Record<string, AuditLog['entityType']> = {
+        clients: 'Client', projects: 'Project', tasks: 'Task', invoices: 'Invoice',
+        expenses: 'Expense', issues: 'Issue', documents: 'Document', leads: 'Lead'
+      };
+      logAudit(action === 'delete' ? 'DELETE' : 'UPDATE', auditEntityMap[moduleName] || 'System', cleanIds[0], `Batch ${action} applied to ${result.count} ${moduleName}`);
+      toast.success(action === 'delete' ? 'Moved to Trash' : 'Batch Updated', `${result.count} ${moduleName} updated atomically in MySQL.`);
+      return { success: true, count: result.count };
+    } catch (err: any) {
+      cleanIds.forEach(id => inMemoryTombstonesRef.current.delete(id));
+      handleSyncFailure(`Batch ${moduleName}`, err);
+      return { success: false, count: 0 };
+    }
+  }, [handleSyncFailure]);
+
+  // Initial mount & auth sync: load data ONLY on authenticated workspace routes
+  useEffect(() => {
+    const hasWorkspaceSessionForCurrentRoute = () => {
+      if (typeof window === 'undefined') return false;
+      const path = window.location.pathname || '';
+      const hash = window.location.hash || '';
+      const hasStaff = Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token'));
+      const hasPartner = Boolean(localStorage.getItem('agx_crm_partner_token') || sessionStorage.getItem('agx_crm_partner_token'));
+      if (path.startsWith('/partner') || hash.startsWith('#partner')) {
+        return hasPartner;
+      }
+      if (path.startsWith('/admin') || hash === '#crm' || hash === '#admin') {
+        return hasStaff;
+      }
+      return false;
+    };
+
+    if (hasWorkspaceSessionForCurrentRoute()) {
+      refreshFromCloud(true);
+    } else {
+      setIsLoading(false);
+    }
+
+    const clearInMemoryRecords = () => {
+      setLeads([]);
+      setClients([]);
+      setProjects([]);
+      setTasks([]);
+      setInvoices([]);
+      setQuotations([]);
+      setPayments([]);
+      setExpenses([]);
+      setAgreements([]);
+      setAgreementTemplates([]);
+      setDocuments([]);
+      setCredentials([]);
+      setEvents([]);
+      setNotifications([]);
+      setAuditLogs([]);
+      setIssues([]);
+      setPartners([]);
+      setPartnerReferrals([]);
+      setPartnerPayouts([]);
+      setPartnerEodReports([]);
+      setDemoBookingRequests([]);
+      setGametapeReviews([]);
+    };
+
+    const unsubAuth = authService.onAuthStateChange((event, data) => {
+      if (event === 'SIGNED_IN' && data) {
+        setCurrentUser(data);
+        setIsAuthenticated(true);
+        refreshFromCloud(true);
+      } else if (event === 'SIGNED_OUT') {
+        setCurrentUser(null);
+        setIsAuthenticated(false);
+        clearInMemoryRecords();
+      } else if (event === 'PARTNER_SIGNED_OUT') {
+        clearInMemoryRecords();
+      }
+    });
 
     const handlePartnerEvent = () => {
       refreshFromCloud(true);
     };
+    const handleRouteSync = () => {
+      if (hasWorkspaceSessionForCurrentRoute()) {
+        refreshFromCloud(true);
+      }
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener('agx_crm_partner_updated', handlePartnerEvent);
+      window.addEventListener('popstate', handleRouteSync);
+      window.addEventListener('hashchange', handleRouteSync);
     }
 
     const unsubscribe = crmService.subscribeToChanges((table, payload) => {
@@ -515,8 +390,11 @@ function useCrmStoreInternal() {
     });
 
     return () => {
+      if (typeof unsubAuth === 'function') unsubAuth();
       if (typeof window !== 'undefined') {
         window.removeEventListener('agx_crm_partner_updated', handlePartnerEvent);
+        window.removeEventListener('popstate', handleRouteSync);
+        window.removeEventListener('hashchange', handleRouteSync);
       }
       unsubscribe();
     };
@@ -546,6 +424,7 @@ function useCrmStoreInternal() {
     authService.setStaffSession(user);
     setCurrentUser(user);
     setIsAuthenticated(true);
+    refreshFromCloud(true);
     toast.success('Authentication Successful', `Welcome back, ${user.fullName}`);
   };
 
@@ -553,6 +432,7 @@ function useCrmStoreInternal() {
     authService.clearStaffSession();
     setCurrentUser(DEFAULT_ADMIN_USER);
     setIsAuthenticated(false);
+    purgeLegacyEntityLocalStorage();
     toast.info('Signed Out', 'Active session ended.');
   };
 
@@ -565,10 +445,12 @@ function useCrmStoreInternal() {
     beforeState?: any,
     afterState?: any
   ) => {
+    const actorName = currentUser?.fullName?.split(' ')[0] || 'System';
+    const actorRole: UserRole = currentUser?.role || 'Developer';
     const newLog: AuditLog = {
       id: generateUUID(),
-      userName: currentUser.fullName.split(' ')[0] || 'User',
-      userRole: currentUser.role,
+      userName: actorName,
+      userRole: actorRole,
       actionType,
       entityType,
       entityId,
@@ -580,6 +462,7 @@ function useCrmStoreInternal() {
     setAuditLogs(prev => [newLog, ...prev]);
 
     crmService.createAuditLog({
+      id: newLog.id,
       userName: newLog.userName,
       userRole: newLog.userRole,
       actionType: newLog.actionType,
@@ -607,10 +490,7 @@ function useCrmStoreInternal() {
     crmService.createLead({ ...lead, id: tempId }).then(savedLead => {
       setLeads(prev => prev.map(l => l.id === tempId ? savedLead : l));
       setPartnerReferrals(prev => prev.map(r => r.leadId === tempId ? { ...r, leadId: savedLead.id } : r));
-    }).catch(err => {
-      console.warn('MySQL lead create error:', err);
-      toast.error('Sync Warning', 'Failed to save lead in cloud database.');
-    });
+    }).catch(err => handleSyncFailure('Lead Creation', err));
 
     return tempId;
   };
@@ -620,7 +500,19 @@ function useCrmStoreInternal() {
     logAudit('STATUS_CHANGE', 'Lead', leadId, `Updated details for lead ID ${leadId}`, null, updates);
     toast.success('Lead Updated', 'Changes saved successfully.');
 
-    crmService.updateLead(leadId, updates).catch(err => console.warn('MySQL update lead error:', err));
+    const refUpdates: Partial<PartnerReferral> = {};
+    if (updates.status !== undefined) refUpdates.dealStatus = updates.status as any;
+    if (updates.sopStage !== undefined) refUpdates.sopStage = updates.sopStage;
+    if (updates.estimatedDealValue !== undefined) refUpdates.dealValue = updates.estimatedDealValue;
+    if (Object.keys(refUpdates).length > 0) {
+      const linked = partnerReferrals.filter(r => r.leadId === leadId);
+      setPartnerReferrals(prev => prev.map(r => r.leadId === leadId ? { ...r, ...refUpdates, updatedAt: new Date().toISOString() } : r));
+      for (const r of linked) {
+        crmService.updatePartnerReferral(r.id, refUpdates).catch(err => handleSyncFailure('Partner Referral Sync', err));
+      }
+    }
+
+    crmService.updateLead(leadId, updates).catch(err => handleSyncFailure('Lead Update', err));
   };
 
   const STAGE_DEFAULT_PROBABILITIES: Record<LeadStatus, number> = {
@@ -658,41 +550,33 @@ function useCrmStoreInternal() {
     );
     toast.info('Deal Stage Updated', `${lead.name} moved to ${newStatus} (${newProbability}%)${effectiveLossReason ? ` · ${effectiveLossReason}` : ''}`);
 
-    // Automatically sync status to linked partner referral if any
+    // Persist status to linked partner referrals in state & MySQL
+    const linkedReferrals = partnerReferrals.filter(r => r.leadId === leadId);
     setPartnerReferrals(prev => prev.map(r => {
       if (r.leadId === leadId) {
         return { ...r, dealStatus: newStatus as any, updatedAt: new Date().toISOString() };
       }
       return r;
     }));
+    for (const ref of linkedReferrals) {
+      crmService.updatePartnerReferral(ref.id, { dealStatus: newStatus as any }).catch(err => handleSyncFailure('Partner Referral Stage Sync', err));
+    }
 
     crmService.updateLead(leadId, {
       status: newStatus,
       probability: newProbability,
       lossReason: effectiveLossReason
-    }).catch(err => console.warn('MySQL update lead status error:', err));
+    }).catch(err => handleSyncFailure('Lead Stage Update', err));
   };
 
   const deleteLead = (leadId: string) => {
     recordTombstone(leadId);
     const lead = leads.find(l => l.id === leadId);
     setLeads(prev => prev.filter(l => l.id !== leadId));
-    try {
-      if (typeof window !== 'undefined') {
-        const cached = localStorage.getItem(STORAGE_PREFIX + 'leads');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed)) {
-            const filtered = parsed.filter((l: any) => l.id !== leadId);
-            localStorage.setItem(STORAGE_PREFIX + 'leads', JSON.stringify(filtered));
-          }
-        }
-      }
-    } catch (_) {}
     logAudit('DELETE', 'Lead', leadId, `Deleted lead: ${lead?.name || leadId}`);
     toast.warning('Lead Removed', `${lead?.name || 'Lead'} has been deleted.`);
 
-    crmService.deleteLead(leadId).catch(err => console.warn('MySQL delete lead error:', err));
+    crmService.deleteLead(leadId).catch(err => handleSyncFailure('Lead Deletion', err));
   };
 
   const convertLeadToClient = async (leadId: string, options?: {
@@ -721,9 +605,12 @@ function useCrmStoreInternal() {
 
     const tempClientId = generateUUID();
     const tempProjectId = generateUUID();
+    const agreementId = options?.createAgreement ? generateUUID() : undefined;
+    const invoiceId = options?.createInitialInvoice ? generateUUID() : undefined;
+    const referralId = generateUUID();
     const dealVal = lead.estimatedDealValue || 0;
     const dueDate = options?.projectDueDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const accountMgr = options?.accountManager || lead.assignedTo || currentUser.fullName;
+    const accountMgr = options?.accountManager || lead.assignedTo || currentUser?.fullName || 'AGX Team';
     const serviceType = options?.serviceType || lead.interestedService || 'Custom AI Agent';
     const split = options?.milestoneSplit || '50/50';
 
@@ -740,11 +627,11 @@ function useCrmStoreInternal() {
       totalPaid: 0,
       outstandingAmount: dealVal,
       source: lead.source,
-      partnerId: lead.partnerId || (currentUser.role === 'Partnership' ? currentUser.id : undefined),
-      partnerName: lead.partnerName || (currentUser.role === 'Partnership' ? currentUser.fullName : undefined),
+      partnerId: lead.partnerId,
+      partnerName: lead.partnerName || (currentUser?.role === 'Partnership' ? currentUser.fullName : undefined),
       partnerCode: lead.partnerCode,
-      createdById: currentUser.id,
-      createdByName: currentUser.fullName,
+      createdById: currentUser?.id,
+      createdByName: currentUser?.fullName || 'AGX Team',
       notes: `Converted from won lead. Initial deal size: ₹${dealVal.toLocaleString('en-IN')}`,
       status: 'Active'
     };
@@ -775,7 +662,6 @@ function useCrmStoreInternal() {
         { title: 'Complete Solution Delivery & Production Sign-off', daysOffset: 30, status: 'In Progress', progress: 10, pct: 1.0 }
       ];
     } else {
-      // 50/50 Default
       splitConfigs = [
         { title: 'Project Kickoff & Architecture', daysOffset: 7, status: 'In Progress', progress: 20, pct: 0.5 },
         { title: 'Final Handover & Delivery', daysOffset: 30, status: 'Pending', progress: 0, pct: 0.5 }
@@ -791,6 +677,8 @@ function useCrmStoreInternal() {
       progress: cfg.progress,
       amount: Math.round(dealVal * cfg.pct)
     }));
+
+    const starterTaskIds = [generateUUID(), generateUUID(), generateUUID()];
 
     const initialProject: Project = {
       id: tempProjectId,
@@ -814,7 +702,9 @@ function useCrmStoreInternal() {
       updatedAt: new Date().toISOString()
     };
 
-    // Optimistic local state update
+    const prevLeadSnapshot = { ...lead };
+
+    // Optimistic local state update using canonical client-generated UUIDs
     setClients(prev => [initialClient, ...prev]);
     setProjects(prev => [initialProject, ...prev]);
     setLeads(prev => prev.map(l => l.id === leadId ? {
@@ -825,175 +715,75 @@ function useCrmStoreInternal() {
       convertedProjectId: tempProjectId,
       updatedAt: new Date().toISOString()
     } : l));
-    crmService.updateLead(leadId, { status: 'WON', probability: 100, convertedClientId: tempClientId, convertedProjectId: tempProjectId }).catch(() => {});
-    logAudit('CONVERT_LEAD', 'Client', initialClient.id, `Converted won lead ${lead.name} into client ${initialClient.company} (${split} split)`);
-    toast.success('Lead Converted! 🎉', `${lead.company} is now an active client with ${optimisticMilestones.length} milestones generated.`);
 
-    // Persist to MySQL and sync real database UUIDs
+    // Persist atomically in a single MySQL transaction (client + project + milestones + tasks + optional agreement/invoice + partner referral)
     try {
-      const savedClient = await crmService.createClient(newClientData);
-      const savedProject = await crmService.createProject({
-        name: initialProject.name,
-        clientId: savedClient.id,
-        clientName: savedClient.company,
-        serviceType: initialProject.serviceType,
-        projectManager: initialProject.projectManager,
-        assignedTeam: initialProject.assignedTeam,
-        startDate: initialProject.startDate,
-        dueDate: initialProject.dueDate,
-        projectValue: initialProject.projectValue,
-        receivedAmount: initialProject.receivedAmount,
-        pendingAmount: initialProject.pendingAmount,
-        status: initialProject.status,
-        priority: initialProject.priority,
-        progress: initialProject.progress,
-        description: initialProject.description,
-        milestones: []
+      const invoiceNumber = options?.createInitialInvoice ? generateUniqueInvoiceNumber(invoices) : undefined;
+      const result = await crmService.convertLeadAtomic(leadId, {
+        clientId: tempClientId,
+        projectId: tempProjectId,
+        agreementId,
+        invoiceId,
+        invoiceNumber,
+        referralId,
+        accountManager: accountMgr,
+        serviceType,
+        projectDueDate: dueDate,
+        milestoneSplit: split,
+        createAgreement: Boolean(options?.createAgreement),
+        createInitialInvoice: Boolean(options?.createInitialInvoice),
+        milestones: optimisticMilestones,
+        starterTasks: starterTaskIds.map((id) => ({ id }))
       });
 
-      const initialMilestones: Omit<ProjectMilestone, 'id'>[] = splitConfigs.map(cfg => ({
-        projectId: savedProject.id,
-        title: cfg.title,
-        dueDate: new Date(Date.now() + cfg.daysOffset * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-        status: cfg.status,
-        progress: cfg.progress,
-        amount: Math.round(dealVal * cfg.pct)
-      }));
+      const persistedProject: Project = result.project
+        ? { ...result.project, milestones: result.milestones }
+        : { ...initialProject, id: result.client.id, milestones: result.milestones };
 
-      const savedMilestones = await crmService.createMilestonesBatch(initialMilestones);
+      setClients(prev => {
+        const exists = prev.some(c => c.id === result.client.id || c.id === tempClientId);
+        return exists
+          ? prev.map(c => (c.id === tempClientId || c.id === result.client.id) ? result.client : c)
+          : [result.client, ...prev];
+      });
+      setProjects(prev => {
+        const exists = prev.some(p => p.id === persistedProject.id || p.id === tempProjectId);
+        return exists
+          ? prev.map(p => (p.id === tempProjectId || p.id === persistedProject.id) ? persistedProject : p)
+          : [persistedProject, ...prev];
+      });
+      setLeads(prev => prev.map(l => l.id === leadId ? result.lead : l));
 
-      const persistedProject: Project = {
-        ...savedProject,
-        milestones: savedMilestones
-      };
-
-      // Swap temporary IDs with real MySQL objects
-      setClients(prev => prev.map(c => c.id === tempClientId ? savedClient : c));
-      setProjects(prev => prev.map(p => p.id === tempProjectId ? persistedProject : p));
-      setLeads(prev => prev.map(l => l.id === leadId ? { ...l, convertedClientId: savedClient.id, convertedProjectId: savedProject.id } : l));
-      await crmService.updateLead(leadId, { convertedClientId: savedClient.id, convertedProjectId: savedProject.id });
-
-      // Automatically generate initial Master Service Agreement if requested
-      if (options?.createAgreement) {
-        addAgreement({
-          name: `${lead.company || lead.name} - Master Service Agreement`,
-          agreementType: 'Master Service Agreement',
-          clientId: savedClient.id,
-          clientName: savedClient.company,
-          projectId: savedProject.id,
-          projectName: savedProject.name,
-          startDate: new Date().toISOString().split('T')[0],
-          expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          commercialValue: dealVal,
-          status: 'Draft'
+      if (result.tasks.length > 0) {
+        setTasks(prev => {
+          const existingIds = new Set(prev.map(t => t.id));
+          return [...result.tasks.filter(t => !existingIds.has(t.id)), ...prev];
+        });
+      }
+      if (result.agreement) {
+        setAgreements(prev => prev.some(a => a.id === result.agreement!.id) ? prev : [result.agreement!, ...prev]);
+      }
+      if (result.invoice) {
+        setInvoices(prev => prev.some(i => i.id === result.invoice!.id) ? prev : [result.invoice!, ...prev]);
+      }
+      if (result.partnerReferrals.length > 0) {
+        setPartnerReferrals(prev => {
+          const byId = new Map(result.partnerReferrals.map(r => [r.id, r]));
+          const merged = prev.map(r => byId.get(r.id) || r);
+          const existingIds = new Set(prev.map(r => r.id));
+          const added = result.partnerReferrals.filter(r => !existingIds.has(r.id));
+          return [...added, ...merged];
         });
       }
 
-      // Automatically generate advance invoice for Milestone 1 if requested
-      if (options?.createInitialInvoice && savedMilestones.length > 0) {
-        createInvoiceFromMilestone(savedProject.id, savedMilestones[0].id);
-      }
-
-      // Deterministic Automation: Auto-generate 3 starter kickoff tasks
-      const starterTasks: Omit<Task, 'id' | 'createdAt' | 'updatedAt'>[] = [
-        {
-          title: 'Technical Discovery & Architecture Alignment',
-          description: `Conduct technical alignment and verify third-party credentials for ${savedClient.company}.`,
-          clientId: savedClient.id,
-          clientName: savedClient.company,
-          projectId: savedProject.id,
-          projectName: savedProject.name,
-          assignedTo: accountMgr,
-          priority: 'High',
-          status: 'TO DO',
-          dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          estimatedHours: 6,
-          actualHours: 0
-        },
-        {
-          title: 'Workspace, Repository & Cloud Environment Provisioning',
-          description: `Configure repository, staging endpoints, and database connection pools for ${savedClient.company}.`,
-          clientId: savedClient.id,
-          clientName: savedClient.company,
-          projectId: savedProject.id,
-          projectName: savedProject.name,
-          assignedTo: accountMgr,
-          priority: 'Medium',
-          status: 'TO DO',
-          dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          estimatedHours: 4,
-          actualHours: 0
-        },
-        {
-          title: 'Milestones & Deliverables Roadmap Sign-Off',
-          description: `Lock in delivery schedule and client sign-off checkpoints for all ${savedMilestones.length} milestones.`,
-          clientId: savedClient.id,
-          clientName: savedClient.company,
-          projectId: savedProject.id,
-          projectName: savedProject.name,
-          assignedTo: accountMgr,
-          priority: 'High',
-          status: 'TO DO',
-          dueDate: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          estimatedHours: 4,
-          actualHours: 0
-        }
-      ];
-      starterTasks.forEach(t => addTask(t));
-
-      // Link and reconcile partner referrals if lead originated from a partner
-      const matchingRefs = partnerReferrals.filter(r => 
-        (r.leadId && r.leadId === leadId) || 
-        (lead.email && r.clientEmail && r.clientEmail.toLowerCase() === lead.email.toLowerCase())
-      );
-
-      if (matchingRefs.length > 0) {
-        for (const ref of matchingRefs) {
-          const updates = {
-            clientId: savedClient.id,
-            projectId: savedProject.id,
-            dealStatus: 'WON' as const,
-            dealValue: dealVal,
-            pendingPayment: dealVal
-          };
-          setPartnerReferrals(pRefs => pRefs.map(r => r.id === ref.id ? { ...r, ...updates } : r));
-          crmService.updatePartnerReferral(ref.id, updates).catch(e => console.warn('Update partner referral on conversion err:', e));
-        }
-      } else if (lead.partnerId || lead.partnerCode) {
-        // Fallback: If lead has partner attribution but no referral row existed
-        const partner = partners.find(p => p.id === lead.partnerId || (lead.partnerCode && p.referralCode === lead.partnerCode));
-        if (partner) {
-          const rawRate = partner.commissionRate || 0.10;
-          const commRate = rawRate >= 1 ? rawRate / 100 : rawRate;
-          crmService.createPartnerReferral({
-            partnerId: partner.id,
-            leadId: lead.id,
-            clientId: savedClient.id,
-            projectId: savedProject.id,
-            clientName: savedClient.name,
-            clientEmail: savedClient.email || undefined,
-            clientPhone: savedClient.phone || undefined,
-            company: savedClient.company,
-            projectType: savedProject.serviceType,
-            dealValue: dealVal,
-            totalPaid: 0,
-            pendingPayment: dealVal,
-            dealStatus: 'WON',
-            paymentStatus: 'Pending',
-            commissionRate: commRate,
-            commissionEarned: 0,
-            commissionPaid: 0,
-            notes: `Auto-linked during lead-to-client conversion.`
-          }).then(newRef => {
-            setPartnerReferrals(pRefs => [newRef, ...pRefs]);
-          }).catch(e => console.warn('Create partner referral on conversion err:', e));
-        }
-      }
-
-      return { client: savedClient, project: persistedProject };
+      toast.success('Lead Converted! 🎉', `${lead.company || lead.name} is now an active client with ${result.milestones.length} milestones generated.`);
+      return { client: result.client, project: persistedProject };
     } catch (err) {
-      console.warn('MySQL lead conversion sync exception:', err);
-      return { client: initialClient, project: initialProject };
+      setClients(prev => prev.filter(c => c.id !== tempClientId));
+      setProjects(prev => prev.filter(p => p.id !== tempProjectId));
+      setLeads(prev => prev.map(l => l.id === leadId ? prevLeadSnapshot : l));
+      handleSyncFailure('Lead Conversion', err);
+      return undefined;
     } finally {
       convertingLeadIdsRef.current.delete(leadId);
     }
@@ -1001,10 +791,11 @@ function useCrmStoreInternal() {
 
   const addLeadActivity = (leadId: string, activityType: LeadActivityType, notes: string) => {
     const tempId = generateUUID();
+    const actorName = currentUser?.fullName || 'AGX Team';
     const newActivity: LeadActivity = {
       id: tempId,
       leadId,
-      userName: currentUser.fullName,
+      userName: actorName,
       activityType,
       notes,
       createdAt: new Date().toISOString()
@@ -1025,8 +816,9 @@ function useCrmStoreInternal() {
     toast.success('Activity Logged', `${activityType} recorded.`);
 
     crmService.createLeadActivity({
+      id: tempId,
       leadId,
-      userName: currentUser.fullName,
+      userName: actorName,
       activityType,
       notes
     }).then(savedAct => {
@@ -1039,19 +831,44 @@ function useCrmStoreInternal() {
         }
         return l;
       }));
-    }).catch(err => console.warn('MySQL lead activity error:', err));
+    }).catch(err => handleSyncFailure('Lead Activity Log', err));
+  };
+
+  const updateLeadActivity = (leadId: string, activityId: string, updates: Partial<Pick<LeadActivity, 'activityType' | 'notes'>>) => {
+    setLeads(prev => prev.map(l => {
+      if (l.id !== leadId) return l;
+      return {
+        ...l,
+        activities: (l.activities || []).map(a => a.id === activityId ? { ...a, ...updates } : a)
+      };
+    }));
+    toast.success('Activity Updated', 'Lead activity note updated.');
+    crmService.updateLeadActivity(activityId, updates).catch(err => handleSyncFailure('Lead Activity Update', err));
+  };
+
+  const deleteLeadActivity = (leadId: string, activityId: string) => {
+    recordTombstone(activityId);
+    setLeads(prev => prev.map(l => {
+      if (l.id !== leadId) return l;
+      return {
+        ...l,
+        activities: (l.activities || []).filter(a => a.id !== activityId)
+      };
+    }));
+    toast.warning('Activity Deleted', 'Removed activity entry from timeline.');
+    crmService.deleteLeadActivity(activityId).catch(err => handleSyncFailure('Lead Activity Delete', err));
   };
 
   // --- Client Actions ---
   const addClient = (client: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>) => {
     const tempId = generateUUID();
-    const isPartnershipUser = currentUser.role === 'Partnership';
+    const isPartnershipUser = currentUser?.role === 'Partnership';
     const clientPayload: Omit<Client, 'id' | 'createdAt' | 'updatedAt'> = {
       ...client,
-      createdById: client.createdById || currentUser.id,
-      createdByName: client.createdByName || currentUser.fullName,
-      partnerId: client.partnerId || (isPartnershipUser ? currentUser.id : undefined),
-      partnerName: client.partnerName || (isPartnershipUser ? currentUser.fullName : undefined)
+      createdById: client.createdById || currentUser?.id,
+      createdByName: client.createdByName || currentUser?.fullName || 'AGX Team',
+      partnerId: client.partnerId || (isPartnershipUser ? currentUser?.id : undefined),
+      partnerName: client.partnerName || (isPartnershipUser ? currentUser?.fullName : undefined)
     };
     const newClient: Client = {
       ...clientPayload,
@@ -1063,9 +880,9 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Client', newClient.id, `Added client: ${newClient.company}`);
     toast.success('Client Added', `${newClient.company} profile established.`);
 
-    crmService.createClient(clientPayload).then(savedClient => {
+    crmService.createClient({ ...clientPayload, id: tempId }).then(savedClient => {
       setClients(prev => prev.map(c => c.id === tempId ? savedClient : c));
-    }).catch(err => console.warn('MySQL add client error:', err));
+    }).catch(err => handleSyncFailure('Client Creation', err));
   };
 
   const updateClient = (clientId: string, updates: Partial<Client>) => {
@@ -1073,7 +890,7 @@ function useCrmStoreInternal() {
     logAudit('STATUS_CHANGE', 'Client', clientId, `Updated client ID ${clientId}`, null, updates);
     toast.success('Client Updated', 'Client 360° details saved.');
 
-    crmService.updateClient(clientId, updates).catch(err => console.warn('MySQL update client error:', err));
+    crmService.updateClient(clientId, updates).catch(err => handleSyncFailure('Client Update', err));
   };
 
   const deleteClient = (clientId: string) => {
@@ -1083,15 +900,19 @@ function useCrmStoreInternal() {
     logAudit('DELETE', 'Client', clientId, `Deleted client: ${client?.company || clientId}`);
     toast.warning('Client Removed', `${client?.company || 'Client'} has been deleted.`);
 
-    crmService.deleteClient(clientId).catch(err => console.warn('MySQL delete client error:', err));
+    crmService.deleteClient(clientId).catch(err => handleSyncFailure('Client Deletion', err));
   };
 
   // --- Project Actions ---
   const addProject = (project: Omit<Project, 'id' | 'createdAt' | 'updatedAt'>) => {
     const tempId = generateUUID();
+    const portalToken = project.portalToken || `prj_${generateUUID().replace(/-/g, '').slice(0, 16)}`;
+    const portalEnabled = project.portalEnabled ?? true;
     const newProject: Project = {
       ...project,
       id: tempId,
+      portalToken,
+      portalEnabled,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -1099,9 +920,15 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Project', newProject.id, `Created project: ${newProject.name}`);
     toast.success('Project Created', `${newProject.name} added to active operations.`);
 
-    crmService.createProject(project).then(savedProject => {
-      setProjects(prev => prev.map(p => p.id === tempId ? savedProject : p));
-    }).catch(err => console.warn('MySQL add project error:', err));
+    crmService.createProject({ ...project, portalToken, portalEnabled, id: tempId }).then(savedProject => {
+      const finalized: Project = {
+        ...savedProject,
+        clientName: savedProject.clientName || project.clientName,
+        portalToken: savedProject.portalToken || portalToken,
+        portalEnabled: savedProject.portalEnabled ?? portalEnabled
+      };
+      setProjects(prev => prev.map(p => p.id === tempId ? finalized : p));
+    }).catch(err => handleSyncFailure('Project Creation', err));
   };
 
   const updateProject = (projectId: string, updates: Partial<Project>) => {
@@ -1109,7 +936,7 @@ function useCrmStoreInternal() {
     logAudit('STATUS_CHANGE', 'Project', projectId, `Updated project ID ${projectId}`, null, updates);
     toast.success('Project Updated', 'Project details saved.');
 
-    crmService.updateProject(projectId, updates).catch(err => console.warn('MySQL update project error:', err));
+    crmService.updateProject(projectId, updates).catch(err => handleSyncFailure('Project Update', err));
   };
 
   const updateProjectStatus = (projectId: string, status: ProjectStatus, progress?: number) => {
@@ -1123,7 +950,7 @@ function useCrmStoreInternal() {
     }));
     toast.info('Project Status Changed', `Status updated to ${status}`);
 
-    crmService.updateProjectStatus(projectId, status, progress).catch(err => console.warn('MySQL update project status error:', err));
+    crmService.updateProjectStatus(projectId, status, progress).catch(err => handleSyncFailure('Project Status Update', err));
   };
 
   const deleteProject = (projectId: string) => {
@@ -1133,7 +960,7 @@ function useCrmStoreInternal() {
     logAudit('DELETE', 'Project', projectId, `Deleted project: ${project?.name || projectId}`);
     toast.warning('Project Removed', `${project?.name || 'Project'} deleted.`);
 
-    crmService.deleteProject(projectId).catch(err => console.warn('MySQL delete project error:', err));
+    crmService.deleteProject(projectId).catch(err => handleSyncFailure('Project Deletion', err));
   };
 
   const calcProjectProgress = (projectId: string, milestonesList: ProjectMilestone[], currentTasks: Task[] = tasks): number => {
@@ -1175,44 +1002,46 @@ function useCrmStoreInternal() {
     }));
     toast.success('Milestone Added', `${milestone.title} scheduled.`);
 
-    crmService.createMilestone(milestone).then(savedM => {
+    crmService.createMilestone({ ...milestone, id: tempId }).then(savedM => {
       setProjects(prev => prev.map(p => {
         if (p.id === projectId) {
           const nextMilestones = p.milestones.map(m => m.id === tempId ? savedM : m);
           const nextProgress = calcProjectProgress(p.id, nextMilestones);
-          crmService.updateProject(p.id, { progress: nextProgress }).catch(() => {});
+          crmService.updateProject(p.id, { progress: nextProgress }).catch(err => handleSyncFailure('Project Progress Sync', err));
           return { ...p, milestones: nextMilestones, progress: nextProgress };
         }
         return p;
       }));
-    }).catch(err => console.warn('MySQL add milestone error:', err));
+    }).catch(err => handleSyncFailure('Milestone Creation', err));
   };
 
-  const updateMilestone = (projectId: string, milestoneId: string, updates: Partial<ProjectMilestone>) => {
+  const updateMilestone = async (projectId: string, milestoneId: string, updates: Partial<ProjectMilestone>) => {
+    const proj = projects.find(p => p.id === projectId);
+    const targetMilestone = proj?.milestones?.find(m => m.id === milestoneId);
+
     setProjects(prev => prev.map(p => {
       if (p.id === projectId) {
         const nextMilestones = p.milestones.map(m => m.id === milestoneId ? { ...m, ...updates } : m);
         const nextProgress = calcProjectProgress(p.id, nextMilestones);
-        crmService.updateProject(p.id, { progress: nextProgress }).catch(() => {});
+        crmService.updateProject(p.id, { progress: nextProgress }).catch(err => handleSyncFailure('Project Progress Sync', err));
         return { ...p, milestones: nextMilestones, progress: nextProgress };
       }
       return p;
     }));
     toast.success('Milestone Updated', 'Progress saved.');
 
-    // Deterministic Automation: Auto-invoice upon Milestone Completion
-    if (updates.status === 'Completed') {
-      const proj = projects.find(p => p.id === projectId);
-      const targetMilestone = proj?.milestones?.find(m => m.id === milestoneId);
-      if (proj && targetMilestone && !targetMilestone.isBilled && !targetMilestone.invoiceId) {
-        setTimeout(() => {
-          createInvoiceFromMilestone(projectId, milestoneId);
-          toast.success('⚡ Automation: Milestone Invoiced', `Draft Invoice automatically generated for "${targetMilestone.title}".`);
-        }, 150);
+    try {
+      await crmService.updateMilestone(milestoneId, updates);
+      // Deterministic Automation: Auto-invoice atomically upon Milestone Completion (no setTimeout race)
+      if (updates.status === 'Completed' && proj && targetMilestone && !targetMilestone.isBilled && !targetMilestone.invoiceId) {
+        await createInvoiceFromMilestone(projectId, milestoneId, true, {
+          project: proj,
+          milestone: { ...targetMilestone, ...updates }
+        });
       }
+    } catch (err) {
+      handleSyncFailure('Milestone Update', err);
     }
-
-    crmService.updateMilestone(milestoneId, updates).catch(err => console.warn('MySQL update milestone error:', err));
   };
 
   const deleteMilestone = (projectId: string, milestoneId: string) => {
@@ -1221,14 +1050,14 @@ function useCrmStoreInternal() {
       if (p.id === projectId) {
         const nextMilestones = p.milestones.filter(m => m.id !== milestoneId);
         const nextProgress = calcProjectProgress(p.id, nextMilestones);
-        crmService.updateProject(p.id, { progress: nextProgress }).catch(() => {});
+        crmService.updateProject(p.id, { progress: nextProgress }).catch(err => handleSyncFailure('Project Progress Sync', err));
         return { ...p, milestones: nextMilestones, progress: nextProgress };
       }
       return p;
     }));
     toast.warning('Milestone Deleted', 'Removed from project.');
 
-    crmService.deleteMilestone(milestoneId).catch(err => console.warn('MySQL delete milestone error:', err));
+    crmService.deleteMilestone(milestoneId).catch(err => handleSyncFailure('Milestone Deletion', err));
   };
 
   // --- Task Actions ---
@@ -1244,9 +1073,15 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Task', newTask.id, `Created task: ${newTask.title}`);
     toast.success('Task Assigned', `${newTask.title} created.`);
 
-    crmService.createTask(task).then(savedTask => {
-      setTasks(prev => prev.map(t => t.id === tempId ? savedTask : t));
-    }).catch(err => console.warn('MySQL add task error:', err));
+    crmService.createTask({ ...task, id: tempId }).then(savedTask => {
+      const finalized: Task = {
+        ...savedTask,
+        clientName: savedTask.clientName || task.clientName,
+        projectName: savedTask.projectName || task.projectName,
+        leadName: savedTask.leadName || task.leadName
+      };
+      setTasks(prev => prev.map(t => t.id === tempId ? finalized : t));
+    }).catch(err => handleSyncFailure('Task Creation', err));
   };
 
   const updateTask = (taskId: string, updates: Partial<Task>) => {
@@ -1264,7 +1099,7 @@ function useCrmStoreInternal() {
         setProjects(projPrev => projPrev.map(p => {
           if (p.id === targetProjectId) {
             const nextProgress = calcProjectProgress(p.id, p.milestones || [], nextTasks);
-            crmService.updateProject(p.id, { progress: nextProgress }).catch(() => {});
+            crmService.updateProject(p.id, { progress: nextProgress }).catch(err => handleSyncFailure('Project Progress Sync', err));
             return { ...p, progress: nextProgress };
           }
           return p;
@@ -1275,7 +1110,7 @@ function useCrmStoreInternal() {
     });
 
     toast.success('Task Updated', 'Sprint item updated.');
-    crmService.updateTask(taskId, updates).catch(err => console.warn('MySQL update task error:', err));
+    crmService.updateTask(taskId, updates).catch(err => handleSyncFailure('Task Update', err));
   };
 
   const updateTaskStatus = (taskId: string, status: TaskStatus) => {
@@ -1325,7 +1160,7 @@ function useCrmStoreInternal() {
     });
 
     toast.info('Task Status', `Moved to ${status}`);
-    crmService.updateTaskStatus(taskId, status).catch(err => console.warn('MySQL update task status error:', err));
+    crmService.updateTaskStatus(taskId, status).catch(err => handleSyncFailure('Task Status Update', err));
   };
 
   const deleteTask = (taskId: string) => {
@@ -1335,7 +1170,7 @@ function useCrmStoreInternal() {
     logAudit('DELETE', 'Task', taskId, `Deleted task: ${task?.title || taskId}`);
     toast.warning('Task Removed', `${task?.title || 'Task'} deleted.`);
 
-    crmService.deleteTask(taskId).catch(err => console.warn('MySQL delete task error:', err));
+    crmService.deleteTask(taskId).catch(err => handleSyncFailure('Task Deletion', err));
   };
 
   // --- Quotation Actions ---
@@ -1351,15 +1186,15 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Quotation', newQuote.id, `Created quotation ${newQuote.quotationNumber} for ${newQuote.clientName} (₹${newQuote.total.toLocaleString('en-IN')})`);
     toast.success('Quotation Created', `${newQuote.quotationNumber} generated for ${newQuote.clientName}`);
 
-    crmService.createQuotation(quotation).then(savedQuote => {
+    crmService.createQuotation({ ...quotation, id: tempId }).then(savedQuote => {
       setQuotations(prev => prev.map(q => (q.id === tempId || q.quotationNumber === savedQuote.quotationNumber) ? savedQuote : q));
-    }).catch(err => console.warn('MySQL add quotation error:', err));
+    }).catch(err => handleSyncFailure('Quotation Creation', err));
   };
 
   const updateQuotation = (quotationId: string, updates: Partial<Quotation>) => {
     setQuotations(prev => prev.map(q => q.id === quotationId ? { ...q, ...updates, updatedAt: new Date().toISOString() } : q));
     toast.success('Quotation Updated', 'Quotation changes saved.');
-    crmService.updateQuotation(quotationId, updates).catch(err => console.warn('MySQL update quotation error:', err));
+    crmService.updateQuotation(quotationId, updates).catch(err => handleSyncFailure('Quotation Update', err));
   };
 
   const deleteQuotation = (quotationId: string) => {
@@ -1368,7 +1203,7 @@ function useCrmStoreInternal() {
     setQuotations(prev => prev.filter(q => q.id !== quotationId));
     logAudit('DELETE', 'Quotation', quotationId, `Deleted quotation: ${quote?.quotationNumber || quotationId}`);
     toast.warning('Quotation Deleted', `${quote?.quotationNumber || 'Quotation'} removed.`);
-    crmService.deleteQuotation(quotationId).catch(err => console.warn('MySQL delete quotation error:', err));
+    crmService.deleteQuotation(quotationId).catch(err => handleSyncFailure('Quotation Deletion', err));
   };
 
   const convertQuotationToInvoice = (quotationId: string): Invoice | null => {
@@ -1448,8 +1283,8 @@ function useCrmStoreInternal() {
         status: 'Converted',
         convertedInvoiceId: savedInvoice.id,
         convertedAt: nowIso
-      }).catch(err => console.warn('MySQL quote convert update error:', err));
-    }).catch(err => console.warn('MySQL invoice create from quote error:', err));
+      }).catch(err => handleSyncFailure('Quotation Status Sync', err));
+    }).catch(err => handleSyncFailure('Invoice Creation from Quote', err));
 
     return newInvoice;
   };
@@ -1485,57 +1320,87 @@ function useCrmStoreInternal() {
         convertedAt: nowIso,
         updatedAt: nowIso
       } : q));
-      crmService.updateQuotation(newInvoice.quotationId, {
-        status: 'Converted',
-        convertedInvoiceId: tempId,
-        convertedAt: nowIso
-      }).catch(err => console.warn('MySQL quote convert link err:', err));
     }
 
     logAudit('CREATE', 'Invoice', newInvoice.id, `Generated invoice ${newInvoice.invoiceNumber} for ${newInvoice.clientName} (₹${newInvoice.total.toLocaleString('en-IN')})`);
     toast.success('Invoice Generated', `${newInvoice.invoiceNumber} created for ₹${newInvoice.total.toLocaleString('en-IN')}`);
 
-    crmService.createInvoice(invoice).then(savedInvoice => {
-      setInvoices(prev => prev.map(i => (i.id === tempId || i.invoiceNumber === savedInvoice.invoiceNumber) ? savedInvoice : i));
-    }).catch(err => console.warn('MySQL add invoice error:', err));
+    crmService.createInvoice({ ...invoice, id: tempId }).then(savedInvoice => {
+      const finalized: Invoice = {
+        ...savedInvoice,
+        projectName: savedInvoice.projectName || invoice.projectName
+      };
+      setInvoices(prev => prev.map(i => (i.id === tempId || i.invoiceNumber === savedInvoice.invoiceNumber) ? finalized : i));
+      if (newInvoice.quotationId) {
+        const nowIso = new Date().toISOString();
+        setQuotations(prev => prev.map(q => q.id === newInvoice.quotationId ? {
+          ...q,
+          status: 'Converted',
+          convertedInvoiceId: savedInvoice.id,
+          convertedAt: nowIso,
+          updatedAt: nowIso
+        } : q));
+        crmService.updateQuotation(newInvoice.quotationId, {
+          status: 'Converted',
+          convertedInvoiceId: savedInvoice.id,
+          convertedAt: nowIso
+        }).catch(err => handleSyncFailure('Quotation Link Sync', err));
+      }
+    }).catch(err => handleSyncFailure('Invoice Creation', err));
   };
 
-  const updateInvoice = (invoiceId: string, updates: Partial<Invoice>) => {
+  const updateInvoice = async (invoiceId: string, updates: Partial<Invoice>) => {
+    const existingInv = invoices.find(i => i.id === invoiceId);
+    const shouldMarkPaid = updates.status === 'Paid' && existingInv && existingInv.status !== 'Paid' && (existingInv.paidAmount || 0) < existingInv.total;
+
     setInvoices(prev => prev.map(i => i.id === invoiceId ? { ...i, ...updates } : i));
     toast.success('Invoice Updated', 'Invoice changes saved.');
 
-    // Deterministic Automation: Reconcile payment & partner commission when invoice marked Paid
-    if (updates.status === 'Paid') {
-      const inv = invoices.find(i => i.id === invoiceId);
-      if (inv && inv.status !== 'Paid' && (inv.paidAmount || 0) < inv.total) {
-        const remainingToPay = inv.total - (inv.paidAmount || 0);
-        setTimeout(() => {
-          recordPayment({
-            invoiceId: inv.id,
-            invoiceNumber: inv.invoiceNumber,
-            clientId: inv.clientId,
-            clientName: inv.clientName,
-            projectId: inv.projectId,
-            projectName: inv.projectName,
-            amount: remainingToPay,
-            paymentDate: new Date().toISOString().split('T')[0],
-            paymentMethod: 'Bank Transfer',
-            transactionId: `AUTO-REMIT-${Date.now().toString().slice(-6)}`,
-            status: 'Paid',
-            notes: `[Workflow Automation] Auto-reconciled when invoice #${inv.invoiceNumber} was marked Paid.`
-          });
-          toast.success('⚡ Automation: Payment Reconciled', `Project budget & partner commission automatically credited!`);
-        }, 100);
+    if (shouldMarkPaid) {
+      try {
+        const res = await crmService.markInvoicePaidAtomic(invoiceId, {
+          paymentId: generateUUID(),
+          paymentDate: new Date().toISOString().split('T')[0],
+          paymentMethod: 'Bank Transfer',
+          transactionId: `AUTO-REMIT-${Date.now().toString().slice(-6)}`,
+          notes: `[Workflow Automation] Auto-reconciled when invoice #${existingInv.invoiceNumber} was marked Paid.`,
+          updates
+        });
+        setInvoices(prev => prev.map(i => i.id === invoiceId ? res.invoice : i));
+        if (res.payment) {
+          setPayments(prev => prev.some(p => p.id === res.payment!.id) ? prev : [res.payment!, ...prev]);
+        }
+        toast.success('⚡ Automation: Payment Reconciled', 'Project budget & partner commission automatically credited!');
+        refreshFromCloud(true);
+      } catch (err) {
+        if (existingInv) {
+          setInvoices(prev => prev.map(i => i.id === invoiceId ? existingInv : i));
+        }
+        handleSyncFailure('Invoice Payment Reconciliation', err);
       }
+      return;
     }
 
-    crmService.updateInvoice(invoiceId, updates).catch(err => console.warn('MySQL update invoice error:', err));
+    crmService.updateInvoice(invoiceId, updates).catch(err => handleSyncFailure('Invoice Update', err));
   };
 
   const deleteInvoice = (invoiceId: string) => {
     recordTombstone(invoiceId);
     const invoice = invoices.find(i => i.id === invoiceId);
     setInvoices(prev => prev.filter(i => i.id !== invoiceId));
+
+    // Unlock linked project milestones & revert converted quotation optimistically
+    setProjects(prev => prev.map(p => ({
+      ...p,
+      milestones: (p.milestones || []).map(m =>
+        m.invoiceId === invoiceId ? { ...m, isBilled: false, invoiceId: undefined } : m
+      )
+    })));
+    setQuotations(prev => prev.map(q =>
+      (q.convertedInvoiceId === invoiceId || q.id === invoice?.quotationId)
+        ? { ...q, status: q.status === 'Converted' ? 'Accepted' : q.status, convertedInvoiceId: undefined, convertedAt: undefined }
+        : q
+    ));
 
     if (invoice?.clientId && !invoice.projectId) {
       setClients(prev => prev.map(c => {
@@ -1551,7 +1416,9 @@ function useCrmStoreInternal() {
     logAudit('DELETE', 'Invoice', invoiceId, `Deleted invoice: ${invoice?.invoiceNumber || invoiceId}`);
     toast.warning('Invoice Deleted', `${invoice?.invoiceNumber || 'Invoice'} removed.`);
 
-    crmService.deleteInvoice(invoiceId).catch(err => console.warn('MySQL delete invoice error:', err));
+    crmService.deleteInvoice(invoiceId)
+      .then(() => refreshFromCloud(true))
+      .catch(err => handleSyncFailure('Invoice Deletion', err));
   };
 
   const recordPayment = (payment: Omit<Payment, 'id' | 'createdAt'>) => {
@@ -1598,21 +1465,39 @@ function useCrmStoreInternal() {
       }));
     }
 
-    // Reconcile Partner Commission & Milestone tracking (track until full payment)
-    setPartnerReferrals(prev => prev.map(ref => {
-      if (ref.clientId === payment.clientId || (targetProjId && ref.projectId === targetProjId)) {
+    // Optimistically reconcile Partner Commission & Milestone tracking (backend handles authoritative SUM() math)
+    const matchedRefs = partnerReferrals.filter(ref => ref.clientId === payment.clientId || (targetProjId && ref.projectId === targetProjId));
+    if (matchedRefs.length > 0) {
+      setPartnerReferrals(prev => prev.map(ref => {
+        if (ref.clientId === payment.clientId || (targetProjId && ref.projectId === targetProjId)) {
+          const newTotalPaid = ref.totalPaid + payment.amount;
+          const newPendingPayment = Math.max(0, ref.dealValue - newTotalPaid);
+          const newPaymentStatus = newTotalPaid >= ref.dealValue ? 'Fully Paid' : 'Partially Paid';
+          const rawRate = ref.commissionRate || 0.10;
+          const commRate = rawRate >= 1 ? rawRate / 100 : rawRate;
+          const newCommissionEarned = Math.round(newTotalPaid * commRate);
+          return {
+            ...ref,
+            totalPaid: newTotalPaid,
+            cashCollectedAmount: newTotalPaid,
+            pendingPayment: newPendingPayment,
+            paymentStatus: newPaymentStatus,
+            commissionEarned: newCommissionEarned,
+            updatedAt: new Date().toISOString()
+          };
+        }
+        return ref;
+      }));
+
+      for (const ref of matchedRefs) {
         const newTotalPaid = ref.totalPaid + payment.amount;
-        const newPendingPayment = Math.max(0, ref.dealValue - newTotalPaid);
-        const newPaymentStatus = newTotalPaid >= ref.dealValue ? 'Fully Paid' : 'Partially Paid';
         const rawRate = ref.commissionRate || 0.10;
         const commRate = rawRate >= 1 ? rawRate / 100 : rawRate;
         const newCommissionEarned = Math.round(newTotalPaid * commRate);
         const commissionDelta = newCommissionEarned - ref.commissionEarned;
-
-        // Update partner earnings in state
         setPartners(pPrev => pPrev.map(p => {
           if (p.id === ref.partnerId) {
-            const updatedTotalEarnings = p.totalEarnings + commissionDelta;
+            const updatedTotalEarnings = Math.max(0, p.totalEarnings + commissionDelta);
             const updatedPendingEarnings = Math.max(0, updatedTotalEarnings - p.paidEarnings);
             return {
               ...p,
@@ -1623,40 +1508,27 @@ function useCrmStoreInternal() {
           }
           return p;
         }));
-
-        crmService.updatePartnerReferral(ref.id, {
-          totalPaid: newTotalPaid,
-          pendingPayment: newPendingPayment,
-          paymentStatus: newPaymentStatus,
-          commissionEarned: newCommissionEarned
-        }).catch(err => console.warn('Partner referral sync err:', err));
-
-        return {
-          ...ref,
-          totalPaid: newTotalPaid,
-          pendingPayment: newPendingPayment,
-          paymentStatus: newPaymentStatus,
-          commissionEarned: newCommissionEarned,
-          updatedAt: new Date().toISOString()
-        };
       }
-      return ref;
-    }));
+    }
 
     logAudit('PAYMENT_RECORDED', 'Payment', newPayment.id, `Recorded payment of ₹${newPayment.amount.toLocaleString('en-IN')} from ${newPayment.clientName}`);
     toast.success('Payment Received 💰', `₹${newPayment.amount.toLocaleString('en-IN')} logged via ${newPayment.paymentMethod}`);
 
-    crmService.syncPaymentBalances(newPayment).catch(err => console.warn('MySQL sync payment balances error:', err));
-    crmService.recordPayment(payment).then(savedPayment => {
-      setPayments(prev => prev.map(p => p.id === tempId ? savedPayment : p));
-    }).catch(err => console.warn('MySQL record payment error:', err));
+    crmService.recordPayment({ ...payment, id: tempId }).then(savedPayment => {
+      const finalized: Payment = {
+        ...savedPayment,
+        clientName: savedPayment.clientName || payment.clientName,
+        projectName: savedPayment.projectName || payment.projectName,
+        invoiceNumber: savedPayment.invoiceNumber || payment.invoiceNumber
+      };
+      setPayments(prev => prev.map(p => p.id === tempId ? finalized : p));
+    }).catch(err => handleSyncFailure('Payment Recording', err));
   };
 
   const deletePayment = (paymentId: string) => {
     recordTombstone(paymentId);
     const payment = payments.find(p => p.id === paymentId);
     if (payment) {
-      // 1. Reverse Invoice in local state
       if (payment.invoiceId) {
         setInvoices(prev => prev.map(inv => {
           if (inv.id === payment.invoiceId) {
@@ -1668,7 +1540,6 @@ function useCrmStoreInternal() {
         }));
       }
 
-      // 2. Reverse Client in local state
       if (payment.clientId) {
         setClients(prev => prev.map(c => {
           if (c.id === payment.clientId) {
@@ -1680,7 +1551,6 @@ function useCrmStoreInternal() {
         }));
       }
 
-      // 3. Reverse Project in local state
       const targetProjId = payment.projectId || invoices.find(i => i.id === payment.invoiceId)?.projectId;
       if (targetProjId) {
         setProjects(prev => prev.map(p => {
@@ -1693,16 +1563,34 @@ function useCrmStoreInternal() {
         }));
       }
 
-      // 4. Reverse Partner Referral & Partner Earnings in local state
-      setPartnerReferrals(prev => prev.map(ref => {
-        if (ref.clientId === payment.clientId || (targetProjId && ref.projectId === targetProjId)) {
+      const matchedRefs = partnerReferrals.filter(ref => ref.clientId === payment.clientId || (targetProjId && ref.projectId === targetProjId));
+      if (matchedRefs.length > 0) {
+        setPartnerReferrals(prev => prev.map(ref => {
+          if (ref.clientId === payment.clientId || (targetProjId && ref.projectId === targetProjId)) {
+            const newTotalPaid = Math.max(0, ref.totalPaid - payment.amount);
+            const newPendingPayment = Math.max(0, ref.dealValue - newTotalPaid);
+            const rawRate = ref.commissionRate || 0.10;
+            const commRate = rawRate >= 1 ? rawRate / 100 : rawRate;
+            const newCommissionEarned = Math.round(newTotalPaid * commRate);
+            return {
+              ...ref,
+              totalPaid: newTotalPaid,
+              cashCollectedAmount: newTotalPaid,
+              pendingPayment: newPendingPayment,
+              paymentStatus: newTotalPaid <= 0 ? 'Pending' : (newPendingPayment === 0 ? 'Fully Paid' : 'Partially Paid'),
+              commissionEarned: newCommissionEarned,
+              updatedAt: new Date().toISOString()
+            };
+          }
+          return ref;
+        }));
+
+        for (const ref of matchedRefs) {
           const newTotalPaid = Math.max(0, ref.totalPaid - payment.amount);
-          const newPendingPayment = Math.max(0, ref.dealValue - newTotalPaid);
           const rawRate = ref.commissionRate || 0.10;
           const commRate = rawRate >= 1 ? rawRate / 100 : rawRate;
           const newCommissionEarned = Math.round(newTotalPaid * commRate);
           const commissionDelta = ref.commissionEarned - newCommissionEarned;
-
           setPartners(pPrev => pPrev.map(p => {
             if (p.id === ref.partnerId) {
               const updatedTotalEarnings = Math.max(0, p.totalEarnings - commissionDelta);
@@ -1716,34 +1604,26 @@ function useCrmStoreInternal() {
             }
             return p;
           }));
-
-          return {
-            ...ref,
-            totalPaid: newTotalPaid,
-            pendingPayment: newPendingPayment,
-            paymentStatus: newTotalPaid <= 0 ? 'Pending' : (newPendingPayment === 0 ? 'Fully Paid' : 'Partially Paid'),
-            commissionEarned: newCommissionEarned,
-            updatedAt: new Date().toISOString()
-          };
         }
-        return ref;
-      }));
+      }
 
       logAudit('DELETE', 'Payment', paymentId, `Voided payment of ₹${payment.amount.toLocaleString('en-IN')}`);
-
-      // Persist balance reversals to MySQL
-      crmService.revertPaymentBalances(payment).catch(err => console.warn('MySQL revert payment balances error:', err));
     }
 
     setPayments(prev => prev.filter(p => p.id !== paymentId));
     toast.warning('Payment Voided', 'Payment record deleted and balances adjusted.');
-    crmService.deletePayment(paymentId).catch(err => console.warn('MySQL delete payment error:', err));
+    crmService.deletePayment(paymentId).catch(err => handleSyncFailure('Payment Deletion', err));
   };
 
-  const createInvoiceFromMilestone = (projectId: string, milestoneId: string, isGst: boolean = true) => {
-    const project = projects.find(p => p.id === projectId);
-    const client = clients.find(c => c.id === project?.clientId);
-    const milestone = project?.milestones?.find(m => m.id === milestoneId);
+  const createInvoiceFromMilestone = async (
+    projectId: string,
+    milestoneId: string,
+    isGst: boolean = true,
+    overrides?: { project?: Project; client?: Client; milestone?: ProjectMilestone }
+  ) => {
+    const project = overrides?.project || projects.find(p => p.id === projectId);
+    const client = overrides?.client || clients.find(c => c.id === project?.clientId);
+    const milestone = overrides?.milestone || project?.milestones?.find(m => m.id === milestoneId);
     if (!project || !milestone) return;
 
     if (milestone.isBilled) {
@@ -1794,17 +1674,56 @@ function useCrmStoreInternal() {
 
     setInvoices(prev => [newInvoice, ...prev]);
 
-    // Mark milestone as billed in local state and MySQL
-    updateMilestone(projectId, milestoneId, { isBilled: true, invoiceId: invTempId });
+    setProjects(prev => prev.map(p => {
+      if (p.id === projectId) {
+        const nextMilestones = (p.milestones || []).map(m =>
+          m.id === milestoneId ? { ...m, isBilled: true, invoiceId: invTempId } : m
+        );
+        return { ...p, milestones: nextMilestones };
+      }
+      return p;
+    }));
 
-    logAudit('CREATE', 'Invoice', invTempId, `Generated invoice ${invoiceNumber} for milestone "${milestone.title}" (₹${total.toLocaleString('en-IN')})`);
     toast.success('Invoice Generated', `${invoiceNumber} created for milestone "${milestone.title}"`);
 
-    crmService.createInvoice(newInvoice).then(savedInvoice => {
-      setInvoices(prev => prev.map(i => (i.id === invTempId || i.invoiceNumber === savedInvoice.invoiceNumber) ? savedInvoice : i));
-      updateMilestone(projectId, milestoneId, { isBilled: true, invoiceId: savedInvoice.id });
-      crmService.updateMilestoneInvoiced(milestoneId, true, savedInvoice.id);
-    }).catch(err => console.warn('MySQL add invoice error:', err));
+    try {
+      const outcome = await crmService.invoiceMilestoneAtomic(milestoneId, {
+        isGst,
+        invoiceId: invTempId,
+        invoiceNumber,
+        issueDate: newInvoice.issueDate,
+        dueDate: newInvoice.dueDate,
+        notes: newInvoice.notes
+      });
+      const finalized: Invoice = { ...outcome.invoice, projectName: outcome.invoice.projectName || project.name };
+      setInvoices(prev => {
+        const hasMatch = prev.some(i => i.id === invTempId || i.id === finalized.id || i.invoiceNumber === finalized.invoiceNumber);
+        return hasMatch
+          ? prev.map(i => (i.id === invTempId || i.id === finalized.id || i.invoiceNumber === finalized.invoiceNumber) ? finalized : i)
+          : [finalized, ...prev];
+      });
+      setProjects(prev => prev.map(p => {
+        if (p.id === projectId) {
+          const nextMilestones = (p.milestones || []).map(m =>
+            m.id === milestoneId ? outcome.milestone : m
+          );
+          return { ...p, milestones: nextMilestones };
+        }
+        return p;
+      }));
+    } catch (err) {
+      setInvoices(prev => prev.filter(i => i.id !== invTempId));
+      setProjects(prev => prev.map(p => {
+        if (p.id === projectId) {
+          const nextMilestones = (p.milestones || []).map(m =>
+            m.id === milestoneId ? { ...m, isBilled: false, invoiceId: undefined } : m
+          );
+          return { ...p, milestones: nextMilestones };
+        }
+        return p;
+      }));
+      handleSyncFailure('Invoice Creation from Milestone', err);
+    }
   };
 
   const addExpense = (expense: Omit<Expense, 'id' | 'createdAt'>) => {
@@ -1818,20 +1737,46 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Expense', newExpense.id, `Recorded expense: ${newExpense.description} (₹${newExpense.amount.toLocaleString('en-IN')})`);
     toast.success('Expense Logged', `₹${newExpense.amount.toLocaleString('en-IN')} recorded for ${newExpense.category}`);
 
-    crmService.createExpense(expense).then(savedExpense => {
+    crmService.createExpense({ ...expense, id: tempId }).then(savedExpense => {
       setExpenses(prev => prev.map(e => e.id === tempId ? savedExpense : e));
-    }).catch(err => console.warn('MySQL add expense error:', err));
+    }).catch(err => handleSyncFailure('Expense Creation', err));
+  };
+
+  const updateExpense = (expenseId: string, updates: Partial<Expense>) => {
+    setExpenses(prev => prev.map(e => (e.id === expenseId ? { ...e, ...updates } : e)));
+    logAudit('UPDATE', 'Expense', expenseId, `Updated expense ${updates.description || expenseId}`);
+    toast.success('Expense Updated', 'Expense record synchronized with MySQL.');
+    crmService.updateExpense(expenseId, updates).catch(err => handleSyncFailure('Expense Update', err));
   };
 
   const deleteExpense = (expenseId: string) => {
     recordTombstone(expenseId);
     setExpenses(prev => prev.filter(e => e.id !== expenseId));
     toast.warning('Expense Removed', 'Expense item deleted.');
-    crmService.deleteExpense(expenseId).catch(err => console.warn('MySQL delete expense error:', err));
+    crmService.deleteExpense(expenseId).catch(err => handleSyncFailure('Expense Deletion', err));
+  };
+
+  const updatePayment = (paymentId: string, updates: Partial<Payment>) => {
+    const existing = payments.find(p => p.id === paymentId);
+    setPayments(prev => prev.map(p => (p.id === paymentId ? { ...p, ...updates } : p)));
+    if (existing?.invoiceId && updates.amount !== undefined && updates.amount !== existing.amount) {
+      const delta = updates.amount - existing.amount;
+      setInvoices(prev => prev.map(inv => {
+        if (inv.id !== existing.invoiceId) return inv;
+        const nextPaid = Math.max(0, (inv.paidAmount || 0) + delta);
+        const status: InvoiceStatus = nextPaid <= 0 ? 'Sent' : (nextPaid >= inv.total ? 'Paid' : 'Partially Paid');
+        return { ...inv, paidAmount: nextPaid, status };
+      }));
+    }
+    logAudit('UPDATE', 'Payment', paymentId, `Updated payment receipt ${updates.transactionId || paymentId}`);
+    toast.success('Payment Updated', 'Payment receipt updated and ledger reconciled.');
+    crmService.updatePayment(paymentId, updates)
+      .then(() => refreshFromCloud(true))
+      .catch(err => handleSyncFailure('Payment Update', err));
   };
 
   // --- Agreements & Documents ---
-  const addAgreement = (agreement: Omit<Agreement, 'id' | 'createdAt'>) => {
+  const addAgreement = (agreement: Omit<Agreement, 'id' | 'createdAt'>): Agreement => {
     const tempId = generateUUID();
     const newAgreement: Agreement = {
       ...agreement,
@@ -1842,23 +1787,142 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Agreement', newAgreement.id, `Created agreement: ${newAgreement.name}`);
     toast.success('Agreement Created', `${newAgreement.name} registered.`);
 
-    crmService.createAgreement(agreement).then(savedAgreement => {
-      setAgreements(prev => prev.map(a => a.id === tempId ? savedAgreement : a));
-    }).catch(err => console.warn('MySQL add agreement error:', err));
+    crmService.createAgreement({ ...agreement, id: tempId }).then(savedAgreement => {
+      const finalized: Agreement = {
+        ...savedAgreement,
+        clientName: savedAgreement.clientName || agreement.clientName,
+        projectName: savedAgreement.projectName || agreement.projectName
+      };
+      setAgreements(prev => prev.map(a => a.id === tempId ? finalized : a));
+    }).catch(err => handleSyncFailure('Agreement Creation', err));
+    return newAgreement;
+  };
+
+  const addAgreementAsync = async (agreement: Omit<Agreement, 'id' | 'createdAt'>): Promise<Agreement> => {
+    const tempId = generateUUID();
+    const newAgreement: Agreement = {
+      ...agreement,
+      id: tempId,
+      createdAt: new Date().toISOString()
+    };
+    setAgreements(prev => [newAgreement, ...prev]);
+    logAudit('CREATE', 'Agreement', newAgreement.id, `Created agreement: ${newAgreement.name}`);
+    try {
+      const savedAgreement = await crmService.createAgreement({ ...agreement, id: tempId });
+      const finalized: Agreement = {
+        ...savedAgreement,
+        clientName: savedAgreement.clientName || agreement.clientName,
+        projectName: savedAgreement.projectName || agreement.projectName
+      };
+      setAgreements(prev => prev.map(a => a.id === tempId ? finalized : a));
+      return finalized;
+    } catch (err) {
+      handleSyncFailure('Agreement Creation', err);
+      throw err;
+    }
   };
 
   const updateAgreement = (agreementId: string, updates: Partial<Agreement>) => {
     setAgreements(prev => prev.map(a => a.id === agreementId ? { ...a, ...updates } : a));
     toast.success('Agreement Updated', 'Contract status saved.');
 
-    crmService.updateAgreement(agreementId, updates).catch(err => console.warn('MySQL update agreement error:', err));
+    crmService.updateAgreement(agreementId, updates).catch(err => handleSyncFailure('Agreement Update', err));
   };
 
   const deleteAgreement = (agreementId: string) => {
     recordTombstone(agreementId);
     setAgreements(prev => prev.filter(a => a.id !== agreementId));
     toast.warning('Agreement Deleted', 'Agreement record removed.');
-    crmService.deleteAgreement(agreementId).catch(err => console.warn('MySQL delete agreement error:', err));
+    crmService.deleteAgreement(agreementId).catch(err => handleSyncFailure('Agreement Deletion', err));
+  };
+
+  const addAgreementTemplate = async (tpl: Omit<AgreementTemplate, 'id' | 'createdAt'>): Promise<AgreementTemplate> => {
+    const tempId = generateUUID();
+    const optimistic: AgreementTemplate = {
+      ...tpl,
+      id: tempId,
+      createdAt: new Date().toISOString()
+    };
+    setAgreementTemplates(prev => [optimistic, ...prev]);
+    try {
+      const saved = await crmService.createAgreementTemplate({ ...tpl, id: tempId });
+      setAgreementTemplates(prev => prev.map(t => t.id === tempId ? saved : t));
+      logAudit('CREATE', 'Agreement', saved.id, `Created agreement template: ${saved.name}`);
+      toast.success('Template Saved', `${saved.name} is ready for instant reuse.`);
+      return saved;
+    } catch (err) {
+      setAgreementTemplates(prev => prev.filter(t => t.id !== tempId));
+      handleSyncFailure('Template Creation', err);
+      throw err;
+    }
+  };
+
+  const updateAgreementTemplate = async (templateId: string, updates: Partial<AgreementTemplate>): Promise<AgreementTemplate> => {
+    setAgreementTemplates(prev => prev.map(t => t.id === templateId ? { ...t, ...updates, updatedAt: new Date().toISOString() } : t));
+    try {
+      const saved = await crmService.updateAgreementTemplate(templateId, updates);
+      setAgreementTemplates(prev => prev.map(t => t.id === templateId ? saved : t));
+      toast.success('Template Updated', `${saved.name} saved.`);
+      return saved;
+    } catch (err) {
+      handleSyncFailure('Template Update', err);
+      throw err;
+    }
+  };
+
+  const deleteAgreementTemplate = (templateId: string) => {
+    recordTombstone(templateId);
+    setAgreementTemplates(prev => prev.filter(t => t.id !== templateId));
+    toast.warning('Template Removed', 'Agreement template deleted.');
+    crmService.deleteAgreementTemplate(templateId).catch(err => handleSyncFailure('Template Deletion', err));
+  };
+
+  const sendAgreementForSigning = async (
+    agreementId: string,
+    payload: {
+      signingOrder?: 'parallel' | 'sequential';
+      autoStampAgx?: boolean;
+      agxSignerName?: string;
+      agxSignerEmail?: string;
+      agxSignatureUrl?: string;
+      renderedBody?: AgreementTemplateBody | null;
+      fields?: AgreementFieldSchema[];
+      fieldValues?: Record<string, string | boolean>;
+      signers: Array<{
+        roleId: string;
+        roleName: string;
+        signerOrder?: number;
+        name: string;
+        email: string;
+        phone?: string;
+        company?: string;
+      }>;
+    }
+  ) => {
+    const res = await crmService.sendAgreementForSigning(agreementId, payload);
+    setAgreements(prev => prev.map(a => a.id === agreementId ? {
+      ...a,
+      ...res.agreement,
+      clientName: res.agreement.clientName && res.agreement.clientName !== 'Client' ? res.agreement.clientName : a.clientName,
+      projectName: res.agreement.projectName || a.projectName,
+      signers: res.signers
+    } : a));
+    logAudit('UPDATE', 'Agreement', agreementId, `Dispatched signing links to ${res.signers.map(s => s.email).join(', ')}`);
+    toast.success('Signing Links Ready', `${res.signers.length} signing invitation(s) generated.`);
+    return res;
+  };
+
+  const voidAgreementSigning = async (agreementId: string, reason?: string) => {
+    const updated = await crmService.voidAgreementSigning(agreementId, reason);
+    setAgreements(prev => prev.map(a => a.id === agreementId ? {
+      ...a,
+      ...updated,
+      clientName: updated.clientName && updated.clientName !== 'Client' ? updated.clientName : a.clientName,
+      projectName: updated.projectName || a.projectName
+    } : a));
+    logAudit('UPDATE', 'Agreement', agreementId, `Voided signing request${reason ? `: ${reason}` : ''}`);
+    toast.warning('Agreement Voided', 'Pending signing links have been revoked.');
+    return updated;
   };
 
   const addDocument = (doc: Omit<DocumentItem, 'id' | 'createdAt'>) => {
@@ -1872,16 +1936,21 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Agreement', newDoc.id, `Uploaded document: ${newDoc.title}`);
     toast.success('Document Uploaded', `${newDoc.title} saved to cloud.`);
 
-    crmService.createDocument(doc).then(savedDoc => {
-      setDocuments(prev => prev.map(d => d.id === tempId ? savedDoc : d));
-    }).catch(err => console.warn('MySQL add document error:', err));
+    crmService.createDocument({ ...doc, id: tempId }).then(savedDoc => {
+      const finalized: DocumentItem = {
+        ...savedDoc,
+        clientName: savedDoc.clientName || doc.clientName,
+        projectName: savedDoc.projectName || doc.projectName
+      };
+      setDocuments(prev => prev.map(d => d.id === tempId ? finalized : d));
+    }).catch(err => handleSyncFailure('Document Upload', err));
   };
 
   const deleteDocument = (docId: string) => {
     recordTombstone(docId);
     setDocuments(prev => prev.filter(d => d.id !== docId));
     toast.warning('Document Deleted', 'Document file removed.');
-    crmService.deleteDocument(docId).catch(err => console.warn('MySQL delete document error:', err));
+    crmService.deleteDocument(docId).catch(err => handleSyncFailure('Document Deletion', err));
   };
 
   // --- Credentials Vault ---
@@ -1897,7 +1966,7 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Credential', newCred.id, `Stored credential for platform: ${newCred.platformName}`);
 
     try {
-      const savedCred = await crmService.createCredential(cred);
+      const savedCred = await crmService.createCredential({ ...cred, id: tempId });
       const finalized: CredentialVaultItem = {
         ...savedCred,
         clientName: cred.clientName || savedCred.clientName,
@@ -1907,21 +1976,19 @@ function useCrmStoreInternal() {
       toast.success('Secret Vaulted', `${newCred.platformName} credential secured & encrypted.`);
       return finalized;
     } catch (err: any) {
-      console.error('MySQL add credential error:', err);
-      toast.warning('Offline Cache', `${newCred.platformName} saved locally. Cloud sync pending.`);
-      return newCred;
+      setCredentials(prev => prev.filter(c => c.id !== tempId));
+      handleSyncFailure('Credential Save', err);
+      throw err;
     }
   };
 
   const updateCredential = async (credId: string, updates: Partial<CredentialVaultItem>) => {
     setCredentials(prev => prev.map(c => c.id === credId ? { ...c, ...updates, updatedAt: new Date().toISOString() } : c));
-    toast.success('Credential Updated', 'Secrets modified.');
-
     try {
       await crmService.updateCredential(credId, updates);
+      toast.success('Credential Updated', 'Secrets modified & encrypted in MySQL.');
     } catch (err) {
-      console.warn('MySQL update credential error:', err);
-      toast.warning('Offline Cache', 'Updated locally. Cloud sync pending.');
+      handleSyncFailure('Credential Update', err);
     }
   };
 
@@ -1934,7 +2001,7 @@ function useCrmStoreInternal() {
     try {
       await crmService.deleteCredential(credId);
     } catch (err) {
-      console.warn('MySQL delete credential error:', err);
+      handleSyncFailure('Credential Deletion', err);
     }
   };
 
@@ -1956,7 +2023,7 @@ function useCrmStoreInternal() {
     );
     const hasAgreement = relatedAgreement?.status === 'Signed';
     const directPayments = payments.filter(p => p.projectId === projectId || (project.clientId && p.clientId === project.clientId));
-    const totalPaidSum = directPayments.reduce((s, p) => s + (p.status === 'Paid' ? p.amount : 0), 0);
+    const totalPaidSum = directPayments.reduce((s, p) => s + (isSettledPaymentStatus(p.status) ? p.amount : 0), 0);
     const paidAmount = Math.max(project.receivedAmount || 0, totalPaidSum);
     const hasPayment = paidAmount > 0;
 
@@ -2026,7 +2093,7 @@ function useCrmStoreInternal() {
 
     crmService.createIssue(newIssue).then(saved => {
       setIssues(prev => prev.map(i => i.id === tempId ? saved : i));
-    }).catch(err => console.warn('MySQL create issue error:', err));
+    }).catch(err => handleSyncFailure('Issue Creation', err));
 
     crmService.createNotification(newNotif).catch(() => {});
 
@@ -2036,7 +2103,7 @@ function useCrmStoreInternal() {
   const updateIssue = (issueId: string, updates: Partial<ProjectIssue>) => {
     setIssues(prev => prev.map(i => i.id === issueId ? { ...i, ...updates, updatedAt: new Date().toISOString() } : i));
     toast.success('Issue Updated', 'Changes saved.');
-    crmService.updateIssue(issueId, updates).catch(err => console.warn('MySQL update issue error:', err));
+    crmService.updateIssue(issueId, updates).catch(err => handleSyncFailure('Issue Update', err));
   };
 
   const updateIssueStatus = (issueId: string, status: IssueStatus, resolutionNotes?: string) => {
@@ -2054,7 +2121,7 @@ function useCrmStoreInternal() {
     logAudit('STATUS_CHANGE', 'Issue', issueId, `Changed issue #${issue.ticketNumber} status from ${oldStatus} to ${status}`);
     toast.info('Issue Stage Updated', `Ticket #${issue.ticketNumber} moved to ${status}`);
 
-    crmService.updateIssue(issueId, updates).catch(err => console.warn('MySQL update issue status error:', err));
+    crmService.updateIssue(issueId, updates).catch(err => handleSyncFailure('Issue Stage Update', err));
   };
 
   const deleteIssue = (issueId: string) => {
@@ -2063,14 +2130,15 @@ function useCrmStoreInternal() {
     setIssues(prev => prev.filter(i => i.id !== issueId));
     logAudit('DELETE', 'Issue', issueId, `Deleted issue ticket: ${issue?.ticketNumber || issueId}`);
     toast.warning('Issue Removed', `Ticket #${issue?.ticketNumber || 'Issue'} deleted.`);
-    crmService.deleteIssue(issueId).catch(err => console.warn('MySQL delete issue error:', err));
+    crmService.deleteIssue(issueId).catch(err => handleSyncFailure('Issue Deletion', err));
   };
 
   const convertIssueToTask = (issueId: string, assignedTo?: string) => {
     const issue = issues.find(i => i.id === issueId);
     if (!issue) return;
 
-    const devAssignee = assignedTo || issue.assignedTo || currentUser.fullName || 'Natalia Varnan';
+    const actorName = currentUser?.fullName || 'AGX Team';
+    const devAssignee = assignedTo || issue.assignedTo || actorName || 'Natalia Varnan';
 
     addTask({
       title: `[Ticket #${issue.ticketNumber}] ${issue.title}`,
@@ -2088,7 +2156,7 @@ function useCrmStoreInternal() {
       actualHours: 0
     });
 
-    const updatedAdminNotes = `${issue.adminNotes ? issue.adminNotes + '\n' : ''}Converted to Sprint Task by ${currentUser.fullName} on ${new Date().toLocaleDateString()}.`;
+    const updatedAdminNotes = `${issue.adminNotes ? issue.adminNotes + '\n' : ''}Converted to Sprint Task by ${actorName} on ${new Date().toLocaleDateString()}.`;
     updateIssue(issueId, {
       status: 'IN PROGRESS',
       assignedTo: devAssignee,
@@ -2111,16 +2179,16 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Lead', newEvent.id, `Scheduled calendar event: ${newEvent.title}`);
     toast.success('Event Scheduled', `${newEvent.title} added to calendar.`);
 
-    crmService.createCalendarEvent(event).then(savedEvent => {
+    crmService.createCalendarEvent({ ...event, id: tempId }).then(savedEvent => {
       setEvents(prev => prev.map(e => e.id === tempId ? savedEvent : e));
-    }).catch(err => console.warn('MySQL add calendar event error:', err));
+    }).catch(err => handleSyncFailure('Calendar Event Creation', err));
   };
 
   const deleteCalendarEvent = (eventId: string) => {
     recordTombstone(eventId);
     setEvents(prev => prev.filter(e => e.id !== eventId));
     toast.warning('Event Removed', 'Calendar item removed.');
-    crmService.deleteCalendarEvent(eventId).catch(err => console.warn('MySQL delete event error:', err));
+    crmService.deleteCalendarEvent(eventId).catch(err => handleSyncFailure('Calendar Event Deletion', err));
   };
 
   // --- Team Members ---
@@ -2130,24 +2198,22 @@ function useCrmStoreInternal() {
     setTeamMembers(prev => [...prev, newMember]);
     toast.success('Team Member Added', `${profile.fullName} added as ${profile.role}`);
 
-    crmService.createProfile(profile).then(saved => {
+    crmService.createProfile({ ...profile, id: tempId }).then(saved => {
       setTeamMembers(prev => prev.map(u => u.id === tempId ? saved : u));
-    }).catch(err => {
-      console.warn('MySQL add profile deferred/offline:', err);
-    });
+    }).catch(err => handleSyncFailure('Staff Profile Creation', err));
   };
 
   const updateTeamMember = (userId: string, updates: Partial<UserProfile>) => {
     setTeamMembers(prev => prev.map(u => u.id === userId ? { ...u, ...updates } : u));
     toast.success('Staff Updated', 'Staff details saved successfully.');
-    crmService.updateProfile(userId, updates).catch(err => console.warn('MySQL update profile error:', err));
+    crmService.updateProfile(userId, updates).catch(err => handleSyncFailure('Staff Profile Update', err));
   };
 
   const resetStaffPassword = (userId: string, newPassword: string) => {
     setTeamMembers(prev => prev.map(u => u.id === userId ? { ...u, passwordHash: newPassword } : u));
     logAudit('UPDATE', 'User', userId, `Reset password for staff ID ${userId}`);
     toast.success('Password Changed', 'Staff credentials updated in MySQL.');
-    crmService.resetStaffPassword(userId, newPassword).catch(err => console.warn('MySQL reset password error:', err));
+    crmService.resetStaffPassword(userId, newPassword).catch(err => handleSyncFailure('Staff Password Reset', err));
   };
 
   const toggleStaffStatus = (userId: string) => {
@@ -2157,32 +2223,32 @@ function useCrmStoreInternal() {
     setTeamMembers(prev => prev.map(u => u.id === userId ? { ...u, isActive: newStatus } : u));
     logAudit('UPDATE', 'User', userId, `${newStatus ? 'Activated' : 'Suspended'} staff account ${member.fullName}`);
     toast.info(newStatus ? 'Account Activated' : 'Account Suspended', `${member.fullName} is now ${newStatus ? 'Active' : 'Suspended'}.`);
-    crmService.toggleStaffStatus(userId, newStatus).catch(err => console.warn('MySQL toggle staff status error:', err));
+    crmService.toggleStaffStatus(userId, newStatus).catch(err => handleSyncFailure('Staff Status Update', err));
   };
 
   const updateTeamRole = (userId: string, role: UserRole) => {
     setTeamMembers(prev => prev.map(u => u.id === userId ? { ...u, role } : u));
     toast.success('Role Updated', `Permissions updated to ${role}`);
 
-    crmService.updateProfileRole(userId, role).catch(err => console.warn('MySQL update profile role error:', err));
+    crmService.updateProfileRole(userId, role).catch(err => handleSyncFailure('Staff Role Update', err));
   };
 
   const deleteTeamMember = (userId: string) => {
     setTeamMembers(prev => prev.filter(u => u.id !== userId));
     toast.warning('Staff Removed', 'Staff account removed.');
-    crmService.deleteProfile(userId).catch(err => console.warn('MySQL delete profile error:', err));
+    crmService.deleteProfile(userId).catch(err => handleSyncFailure('Staff Deletion', err));
   };
 
   // Notifications
   const markNotificationAsRead = (notifId: string) => {
     setNotifications(prev => prev.map(n => n.id === notifId ? { ...n, isRead: true } : n));
-    crmService.markNotificationRead(notifId).catch(err => console.warn('MySQL mark notification error:', err));
+    crmService.markNotificationRead(notifId).catch(err => handleSyncFailure('Notification Update', err));
   };
 
   const markAllNotificationsRead = () => {
     setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
     toast.info('Notifications Cleared', 'All notifications marked as read.');
-    crmService.markAllNotificationsRead().catch(err => console.warn('MySQL mark all notifications error:', err));
+    crmService.markAllNotificationsRead().catch(err => handleSyncFailure('Mark Notifications Read', err));
   };
 
   // --- Scoped Access Control for 'Partnership' Role ---
@@ -2191,15 +2257,17 @@ function useCrmStoreInternal() {
   // 2. Clients created by them (createdById === user.id or createdByName === user.fullName)
   // Downstream entities (projects, invoices, quotations, payments, tasks, agreements, documents, credentials, events, issues, leads, expenses)
   // are strictly filtered to those belonging to these visible clients or assigned to this partnership user.
-  const isPartnership = currentUser.role === 'Partnership';
+  const isPartnership = currentUser?.role === 'Partnership';
+  const currentUserId = currentUser?.id || '';
+  const currentUserLowerName = (currentUser?.fullName || '').trim().toLowerCase();
 
   const visibleClients = isPartnership
     ? clients.filter(c =>
-        c.partnerId === currentUser.id ||
-        (c.partnerName && c.partnerName.toLowerCase() === currentUser.fullName.toLowerCase()) ||
-        (c.accountManager && c.accountManager.toLowerCase() === currentUser.fullName.toLowerCase()) ||
-        c.createdById === currentUser.id ||
-        (c.createdByName && c.createdByName.toLowerCase() === currentUser.fullName.toLowerCase())
+        (currentUserId && c.partnerId === currentUserId) ||
+        (currentUserLowerName && c.partnerName && c.partnerName.toLowerCase() === currentUserLowerName) ||
+        (currentUserLowerName && c.accountManager && c.accountManager.toLowerCase() === currentUserLowerName) ||
+        (currentUserId && c.createdById === currentUserId) ||
+        (currentUserLowerName && c.createdByName && c.createdByName.toLowerCase() === currentUserLowerName)
       )
     : clients;
 
@@ -2246,7 +2314,7 @@ function useCrmStoreInternal() {
         (t.clientId && visibleClientIds.has(t.clientId)) ||
         (t.clientName && visibleClientNames.has(t.clientName.toLowerCase())) ||
         (t.projectId && visibleProjectIds.has(t.projectId)) ||
-        (t.assignedTo && t.assignedTo.toLowerCase() === currentUser.fullName.toLowerCase())
+        (currentUserLowerName && t.assignedTo && t.assignedTo.toLowerCase() === currentUserLowerName)
       )
     : tasks;
 
@@ -2277,7 +2345,7 @@ function useCrmStoreInternal() {
     ? events.filter(e =>
         (e.relatedClientId && visibleClientIds.has(e.relatedClientId)) ||
         (e.relatedProjectId && visibleProjectIds.has(e.relatedProjectId)) ||
-        (e.participants && e.participants.some(pt => pt.toLowerCase() === currentUser.fullName.toLowerCase()))
+        (currentUserLowerName && e.participants && e.participants.some(pt => pt.toLowerCase() === currentUserLowerName))
       )
     : events;
 
@@ -2290,9 +2358,9 @@ function useCrmStoreInternal() {
 
   const visibleLeads = isPartnership
     ? leads.filter(l =>
-        l.partnerId === currentUser.id ||
-        (l.partnerName && l.partnerName.toLowerCase() === currentUser.fullName.toLowerCase()) ||
-        (l.assignedTo && l.assignedTo.toLowerCase() === currentUser.fullName.toLowerCase())
+        (currentUserId && l.partnerId === currentUserId) ||
+        (currentUserLowerName && l.partnerName && l.partnerName.toLowerCase() === currentUserLowerName) ||
+        (currentUserLowerName && l.assignedTo && l.assignedTo.toLowerCase() === currentUserLowerName)
       )
     : leads;
 
@@ -2306,23 +2374,39 @@ function useCrmStoreInternal() {
 
   const visiblePartnerPayouts = isPartnership
     ? partnerPayouts.filter(p =>
-        p.partnerId === currentUser.id ||
-        (p.partnerName && p.partnerName.toLowerCase() === currentUser.fullName.toLowerCase())
+        (currentUserId && p.partnerId === currentUserId) ||
+        (currentUserLowerName && p.partnerName && p.partnerName.toLowerCase() === currentUserLowerName)
       )
     : partnerPayouts;
 
-  // Computed Financials (Calculated dynamically over scoped arrays)
-  const totalRevenue = visiblePayments.reduce((acc, p) => acc + p.amount, 0);
+  // Computed Financials (Calculated dynamically over scoped arrays — FX converted to INR + Partner payouts counted once)
+  const settledPaymentsList = visiblePayments.filter(p => isSettledPaymentStatus(p.status));
+  const revenueCurrencyBreakdown = computeCurrencyBreakdown(
+    settledPaymentsList,
+    (p) => p.currency || invoices.find(inv => inv.id === p.invoiceId)?.currency || 'INR',
+    (p) => p.amount || 0,
+    companySettings.fxRates
+  );
+  const totalRevenue = revenueCurrencyBreakdown.baseInrTotal;
+
   const partnerPayoutsTotal = visiblePartnerPayouts
     .filter(p => p.status === 'Completed' || (p.status as string) === 'Paid')
     .reduce((acc, p) => acc + (p.amount || 0), 0);
-  const directExpensesTotal = visibleExpenses.reduce((acc, e) => acc + e.amount, 0);
+  const directExpensesTotal = visibleExpenses
+    .filter(e => !(e.description || '').startsWith('Partner Commission Payout'))
+    .reduce((acc, e) => acc + e.amount, 0);
   const totalExpenses = directExpensesTotal + partnerPayoutsTotal;
   const netProfit = totalRevenue - totalExpenses;
   const profitMargin = totalRevenue > 0 ? ((netProfit / totalRevenue) * 100).toFixed(1) : '0';
-  const outstandingInvoicesTotal = visibleInvoices
-    .filter(i => i.status !== 'Paid')
-    .reduce((acc, i) => acc + (i.total - (i.paidAmount || 0)), 0);
+
+  const unpaidCollectibleInvoices = visibleInvoices.filter(i => i.status !== 'Paid' && isCollectibleInvoice(i));
+  const outstandingCurrencyBreakdown = computeCurrencyBreakdown(
+    unpaidCollectibleInvoices,
+    (i) => i.currency || 'INR',
+    (i) => Math.max(0, (i.total || 0) - (i.paidAmount || 0)),
+    companySettings.fxRates
+  );
+  const outstandingInvoicesTotal = outstandingCurrencyBreakdown.baseInrTotal;
 
   // Computed Sales Funnel
   const wonLeads = visibleLeads.filter(l => l.status === 'WON').length;
@@ -2337,23 +2421,20 @@ function useCrmStoreInternal() {
   const totalTasks = visibleTasks.length;
   const taskCompletionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
 
-  // Dynamic Permissions Evaluator
+  // Dynamic Permissions Evaluator (supports both legacy boolean and granular V/C/E/D action grants)
   const hasPermission = useCallback((module: CrmModuleKey): boolean => {
-    // 1. Super Admin has unrestricted full system access
-    if (currentUser.role === 'Super Admin') return true;
+    if (!currentUser) return false;
+    return (
+      hasActionPermission(currentUser.permissions, currentUser.role, module, 'view') ||
+      hasActionPermission(currentUser.permissions, currentUser.role, module, 'create') ||
+      hasActionPermission(currentUser.permissions, currentUser.role, module, 'edit') ||
+      hasActionPermission(currentUser.permissions, currentUser.role, module, 'delete')
+    );
+  }, [currentUser]);
 
-    // 2. Custom override in user profile permissions
-    if (currentUser.permissions && typeof (currentUser.permissions as any)[module] === 'boolean') {
-      return Boolean((currentUser.permissions as any)[module]);
-    }
-
-    // 3. Fallback to standard role defaults
-    const roleDefaults = ROLE_DEFAULT_PERMISSIONS[currentUser.role];
-    if (roleDefaults && typeof roleDefaults[module] === 'boolean') {
-      return roleDefaults[module];
-    }
-
-    return false;
+  const canPerformAction = useCallback((module: CrmModuleKey, action: ModuleAction): boolean => {
+    if (!currentUser) return false;
+    return hasActionPermission(currentUser.permissions, currentUser.role, module, action);
   }, [currentUser]);
 
   // Permissions Check Helpers
@@ -2361,7 +2442,7 @@ function useCrmStoreInternal() {
   const canAccessCredentials = hasPermission('vault');
   const canManageLeads = hasPermission('leads');
   const canManageProjects = hasPermission('projects');
-  const canManageUsers = hasPermission('settings') || ['Super Admin', 'Admin'].includes(currentUser.role);
+  const canManageUsers = hasPermission('settings') || (Boolean(currentUser) && ['Super Admin', 'Admin'].includes(currentUser!.role));
 
   const resetToSampleData = () => {
     refreshFromCloud(false);
@@ -2380,27 +2461,30 @@ function useCrmStoreInternal() {
     logAudit('CREATE', 'Partner', tempId, `Created partner ${newPartner.name} (${newPartner.referralCode})`);
     toast.success('Partner Created', `Partner "${newPartner.name}" onboarded successfully.`);
 
-    crmService.createPartner(partner).then(saved => {
+    crmService.createPartner({ ...partner, id: tempId }).then(saved => {
       setPartners(prev => prev.map(p => p.id === tempId ? saved : p));
-    }).catch(err => console.warn('MySQL create partner err:', err));
+    }).catch(err => handleSyncFailure('Partner Creation', err));
   };
 
   const updatePartner = (id: string, updates: Partial<Partner>) => {
     setPartners(prev => prev.map(p => p.id === id ? { ...p, ...updates, updatedAt: new Date().toISOString() } : p));
     toast.success('Partner Updated', 'Partner profile and commission settings saved.');
-    crmService.updatePartner(id, updates).catch(err => console.warn('MySQL update partner err:', err));
+    crmService.updatePartner(id, updates).catch(err => handleSyncFailure('Partner Update', err));
   };
 
   const deletePartner = (id: string) => {
     recordTombstone(id);
     const partner = partners.find(p => p.id === id);
     setPartners(prev => prev.filter(p => p.id !== id));
-    logAudit('DELETE', 'Partner', id, `Removed partner ${partner?.name || id}`);
-    toast.warning('Partner Deleted', 'Partner removed from active roster.');
-    crmService.deletePartner(id).catch(err => console.warn('MySQL delete partner err:', err));
+    setPartnerReferrals(prev => prev.filter(r => r.partnerId !== id));
+    setLeads(prev => prev.map(l => l.partnerId === id ? { ...l, partnerId: undefined } : l));
+    setClients(prev => prev.map(c => c.partnerId === id ? { ...c, partnerId: undefined } : c));
+    logAudit('DELETE', 'Partner', id, `Removed partner ${partner?.name || id} (client & lead records preserved)`);
+    toast.warning('Partner Deleted', 'Partner removed from active roster. Existing client/lead profiles were preserved.');
+    crmService.deletePartner(id).catch(err => handleSyncFailure('Partner Deletion', err));
   };
 
-  const addPartnerReferral = (referral: Omit<PartnerReferral, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) => {
+  const addPartnerReferral = async (referral: Omit<PartnerReferral, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<PartnerReferral | null> => {
     const tempId = referral.id || generateUUID();
     const newReferral: PartnerReferral = {
       ...referral,
@@ -2411,12 +2495,18 @@ function useCrmStoreInternal() {
     setPartnerReferrals(prev => [newReferral, ...prev]);
     toast.success('Referral Registered', `Referral client "${newReferral.clientName}" registered into pipeline.`);
 
-    crmService.createPartnerReferral({ ...referral, id: tempId }).then(saved => {
+    try {
+      const saved = await crmService.createPartnerReferral({ ...referral, id: tempId });
       setPartnerReferrals(prev => prev.map(r => r.id === tempId ? saved : r));
-    }).catch(err => console.warn('MySQL create referral err:', err));
+      return saved;
+    } catch (err) {
+      setPartnerReferrals(prev => prev.filter(r => r.id !== tempId));
+      handleSyncFailure('Partner Referral Creation', err);
+      return null;
+    }
   };
 
-  // Atomic creation of Lead and Partner Referral to eliminate race conditions
+  // Atomic creation of Lead and Partner Referral (Role-Safe: Staff uses /crm/*, Partner uses /partner/referrals)
   const addPartnerLeadReferral = async (
     partner: Partner,
     payload: {
@@ -2437,8 +2527,9 @@ function useCrmStoreInternal() {
     const referralId = generateUUID();
     const now = new Date().toISOString();
 
-    const rawRate = partner.commissionRate || 0.10;
-    const rate = rawRate >= 1 ? rawRate / 100 : rawRate;
+    const rate = partner.isCustomRate && partner.customCommissionRate
+      ? partner.customCommissionRate
+      : (partner.commissionRate && partner.commissionRate >= 1 ? partner.commissionRate / 100 : (partner.commissionRate || 0.10));
 
     const newLead: Lead = {
       id: leadId,
@@ -2481,6 +2572,7 @@ function useCrmStoreInternal() {
       sopStage: payload.sopStage || 'Prospect Identified',
       dealValue: payload.dealValue,
       totalPaid: 0,
+      cashCollectedAmount: 0,
       pendingPayment: payload.dealValue,
       dealStatus: 'NEW',
       paymentStatus: 'Pending',
@@ -2492,40 +2584,83 @@ function useCrmStoreInternal() {
       updatedAt: now
     };
 
-    // 1. Immediate optimistic UI updates
     setLeads(prev => [newLead, ...prev]);
     setPartnerReferrals(prev => [newReferral, ...prev]);
     logAudit('CREATE', 'Lead', leadId, `Partner ${partner.name} registered lead: ${newLead.name} (${newLead.company})`);
     toast.success('Referral Registered! 🚀', `${newLead.name} added to pipeline.`);
 
-    // 2. Sequential cloud persistence ensuring Foreign Key integrity
     try {
-      const savedLead = await crmService.createLead(newLead);
-      setLeads(prev => prev.map(l => l.id === leadId ? savedLead : l));
-
-      const savedRef = await crmService.createPartnerReferral({
-        ...newReferral,
-        leadId: savedLead.id
-      });
-      setPartnerReferrals(prev => prev.map(r => r.id === referralId ? savedRef : r));
-
-      return { lead: savedLead, referral: savedRef };
+      const isPartnerRoute = typeof window !== 'undefined' && (window.location.pathname.startsWith('/partner') || window.location.hash.startsWith('#partner'));
+      const hasStaffJwt = typeof window !== 'undefined' && !isPartnerRoute && Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token'));
+      if (hasStaffJwt) {
+        const savedLead = await crmService.createLead(newLead);
+        setLeads(prev => prev.map(l => l.id === leadId ? savedLead : l));
+        const savedRef = await crmService.createPartnerReferral({ ...newReferral, leadId: savedLead.id });
+        setPartnerReferrals(prev => prev.map(r => r.id === referralId ? savedRef : r));
+        return { lead: savedLead, referral: savedRef };
+      } else {
+        // Partner session: POST /api/partner/referrals atomically creates both Lead and Referral on server
+        const savedRef = await crmService.createPartnerReferral(newReferral);
+        setPartnerReferrals(prev => prev.map(r => r.id === referralId ? savedRef : r));
+        if (savedRef.leadId && savedRef.leadId !== leadId) {
+          setLeads(prev => prev.map(l => l.id === leadId ? { ...l, id: savedRef.leadId! } : l));
+        }
+        return { lead: newLead, referral: savedRef };
+      }
     } catch (err: any) {
-      console.warn('MySQL partner referral save notice (persisted in offline cache):', err);
-      return { lead: newLead, referral: newReferral };
+      setLeads(prev => prev.filter(l => l.id !== leadId));
+      setPartnerReferrals(prev => prev.filter(r => r.id !== referralId));
+      handleSyncFailure('Partner Referral Registration', err);
+      throw err;
     }
   };
 
-  const updatePartnerReferral = (id: string, updates: Partial<PartnerReferral>) => {
-    setPartnerReferrals(prev => prev.map(r => r.id === id ? { ...r, ...updates, updatedAt: new Date().toISOString() } : r));
-    crmService.updatePartnerReferral(id, updates).catch(err => console.warn('MySQL update referral err:', err));
+  const updatePartnerReferral = (id: string, updates: Partial<PartnerReferral> & { utrSubmission?: any }) => {
+    const now = new Date().toISOString();
+    const existing = partnerReferrals.find(r => r.id === id);
+
+    setPartnerReferrals(prev => prev.map(r => {
+      if (r.id !== id) return r;
+      const mergedUtrs = updates.utrSubmission
+        ? [{ id: generateUUID(), ...updates.utrSubmission, reportedAt: now, status: 'Pending Verification' as const }, ...(r.utrSubmissions || [])]
+        : (updates.utrSubmissions ?? r.utrSubmissions);
+      return { ...r, ...updates, utrSubmissions: mergedUtrs, updatedAt: now };
+    }));
+
+    // Keep linked Lead synchronized in state & trigger Staff sync
+    if (existing?.leadId) {
+      setLeads(prev => prev.map(l => {
+        if (l.id !== existing.leadId) return l;
+        return {
+          ...l,
+          name: updates.clientName ?? l.name,
+          company: updates.company ?? l.company,
+          phone: updates.clientPhone ?? l.phone,
+          email: updates.clientEmail ?? l.email,
+          location: updates.city ?? l.location,
+          sopStage: updates.sopStage ?? l.sopStage,
+          productCategory: updates.productCategory ?? l.productCategory,
+          budgetRange: updates.budgetRange ?? l.budgetRange,
+          qualification: updates.qualification ?? l.qualification,
+          problemIdentified: updates.problemIdentified ?? l.problemIdentified,
+          currentProcess: updates.currentProcess ?? l.currentProcess,
+          status: (updates.dealStatus && ['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL SENT', 'NEGOTIATION', 'WON', 'LOST'].includes(updates.dealStatus))
+            ? (updates.dealStatus as LeadStatus)
+            : l.status,
+          notes: updates.notes ?? l.notes,
+          updatedAt: now
+        };
+      }));
+    }
+
+    crmService.updatePartnerReferral(id, updates).catch(err => handleSyncFailure('Partner Referral Update', err));
   };
 
   const deletePartnerReferral = (id: string) => {
     recordTombstone(id);
     setPartnerReferrals(prev => prev.filter(r => r.id !== id));
     toast.warning('Referral Removed', 'Referral link removed.');
-    crmService.deletePartnerReferral(id).catch(err => console.warn('MySQL delete referral err:', err));
+    crmService.deletePartnerReferral(id).catch(err => handleSyncFailure('Partner Referral Deletion', err));
   };
 
   const addPartnerEodReport = (report: Omit<PartnerEodReport, 'id' | 'submittedAt'>) => {
@@ -2536,7 +2671,10 @@ function useCrmStoreInternal() {
     };
     setPartnerEodReports(prev => [newReport, ...prev]);
     toast.success('EOD Report Submitted', 'Your daily prospecting scorecard & observations have been saved.');
-    apiClient.post('/crm/partner-eod-reports', {
+    const isPartnerRoute = typeof window !== 'undefined' && (window.location.pathname.includes('partner') || window.location.hash.includes('partner'));
+    const hasStaffJwt = typeof window !== 'undefined' && Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token')) && !isPartnerRoute;
+    const endpoint = hasStaffJwt ? '/crm/partner-eod-reports' : '/partner/eod-reports';
+    apiClient.post(endpoint, {
       id: newReport.id,
       partner_id: newReport.partnerId,
       partner_name: newReport.partnerName,
@@ -2544,12 +2682,41 @@ function useCrmStoreInternal() {
       city: newReport.city || null,
       primary_category: newReport.primaryCategory,
       secondary_category: newReport.secondaryCategory || null,
-      metrics: JSON.stringify(newReport.metrics),
-      observations: JSON.stringify(newReport.observations),
+      metrics: newReport.metrics,
+      observations: newReport.observations,
       submitted_at: newReport.submittedAt,
       reviewed_by_admin: 0
-    }).catch(err => console.warn('MySQL EOD report write error:', err));
+    }).then(res => {
+      if (!res?.success) throw new Error(res?.error || 'Failed to save EOD report in MySQL');
+    }).catch(err => handleSyncFailure('EOD Report Submission', err));
     return newReport;
+  };
+
+  const updatePartnerEodReport = async (id: string, updates: Partial<PartnerEodReport>) => {
+    const now = new Date().toISOString();
+    setPartnerEodReports(prev => prev.map(r => r.id === id ? {
+      ...r,
+      ...updates,
+      submittedAt: now
+    } : r));
+    const isPartnerRoute = typeof window !== 'undefined' && (window.location.pathname.includes('partner') || window.location.hash.includes('partner'));
+    const hasStaffJwt = typeof window !== 'undefined' && Boolean(localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token')) && !isPartnerRoute;
+    const endpoint = hasStaffJwt ? `/crm/partner-eod-reports/${id}` : `/partner/eod-reports/${id}`;
+    try {
+      const res = await apiClient.put(endpoint, {
+        date: updates.date,
+        city: updates.city,
+        primary_category: updates.primaryCategory,
+        secondary_category: updates.secondaryCategory,
+        metrics: updates.metrics,
+        observations: updates.observations,
+        submitted_at: now
+      });
+      if (!res?.success) throw new Error(res?.error || 'Failed to update EOD report in MySQL');
+      toast.success('EOD Report Updated', 'Your updated daily scorecard & notes have been saved.');
+    } catch (err: any) {
+      handleSyncFailure('EOD Report Update', err);
+    }
   };
 
   const reviewPartnerEodReport = (id: string, adminFeedback: string, reviewedBy: string) => {
@@ -2567,10 +2734,12 @@ function useCrmStoreInternal() {
       admin_feedback: adminFeedback,
       reviewed_at: now,
       reviewed_by: reviewedBy
-    }).catch(err => console.warn('MySQL EOD review write error:', err));
+    }).then(res => {
+      if (!res?.success) throw new Error(res?.error || 'Failed to save EOD review in MySQL');
+    }).catch(err => handleSyncFailure('EOD Report Review', err));
   };
 
-  const addDemoBookingRequest = (req: Omit<DemoBookingRequest, 'id' | 'createdAt' | 'status'>) => {
+  const addDemoBookingRequest = async (req: Omit<DemoBookingRequest, 'id' | 'createdAt' | 'status'>): Promise<DemoBookingRequest> => {
     const tempId = generateUUID();
     const newReq: DemoBookingRequest = {
       ...req,
@@ -2587,28 +2756,52 @@ function useCrmStoreInternal() {
       });
     }
     toast.success('Demo Requested', 'AGX Technical team notified for 30-min demonstration handoff.');
-    return newReq;
+    try {
+      const saved = await crmService.createDemoBookingRequest({ ...req, id: tempId, status: 'Requested' });
+      setDemoBookingRequests(prev => prev.map(r => r.id === tempId ? saved : r));
+      return saved;
+    } catch (err) {
+      handleSyncFailure('Demo Booking Request', err);
+      return newReq;
+    }
   };
 
-  const updateDemoBookingRequest = (id: string, updates: Partial<DemoBookingRequest>) => {
+  const updateDemoBookingRequest = async (id: string, updates: Partial<DemoBookingRequest>) => {
     setDemoBookingRequests(prev => prev.map(r => r.id === id ? { ...r, ...updates, updatedAt: new Date().toISOString() } : r));
     const current = demoBookingRequests.find(r => r.id === id);
-    if (current && updates.status === 'Completed' && current.referralId) {
-      updatePartnerReferral(current.referralId, {
-        sopStage: 'Demo Completed'
-      });
+    if (current && updates.referralId === undefined && current.referralId) {
+      if (updates.status === 'Confirmed') {
+        updatePartnerReferral(current.referralId, {
+          sopStage: 'Demo Scheduled',
+          dealStatus: 'QUALIFIED'
+        });
+      } else if (updates.status === 'Completed') {
+        updatePartnerReferral(current.referralId, {
+          sopStage: 'Demo Completed'
+        });
+      }
     }
-    toast.success('Demo Status Updated', 'Demo scheduling details have been updated.');
+    try {
+      await crmService.updateDemoBookingRequest(id, updates);
+      toast.success('Demo Status Updated', 'Demo scheduling, calendar event & partner alerts synced.');
+      refreshFromCloud(true);
+    } catch (err) {
+      handleSyncFailure('Demo Request Update', err);
+    }
   };
 
   const addGametapeReview = (review: Omit<PartnerGametapeReview, 'id' | 'createdAt'>) => {
+    const tempId = generateUUID();
     const newReview: PartnerGametapeReview = {
       ...review,
-      id: generateUUID(),
+      id: tempId,
       createdAt: new Date().toISOString()
     };
     setGametapeReviews(prev => [newReview, ...prev]);
-    toast.success('Gametape Review Logged', 'Partner sales call evaluation and feedback saved.');
+    crmService.createGametapeReview({ ...review, id: tempId }).then(saved => {
+      setGametapeReviews(prev => prev.map(g => g.id === tempId ? saved : g));
+    }).catch(err => handleSyncFailure('Gametape Review Creation', err));
+    toast.success('Gametape Review Logged', 'Partner sales call evaluation synced for partner coaching.');
     return newReview;
   };
 
@@ -2626,9 +2819,15 @@ function useCrmStoreInternal() {
       reader.readAsDataURL(file);
     });
 
+    const token = typeof window !== 'undefined'
+      ? (localStorage.getItem('agx_crm_token') || sessionStorage.getItem('agx_crm_token') || localStorage.getItem('agx_crm_partner_token') || sessionStorage.getItem('agx_crm_partner_token'))
+      : null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
     const response = await fetch(`/api/partner/referrals/${encodeURIComponent(referralId)}/documents`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         fileName: file.name,
         fileData: base64,
@@ -2665,7 +2864,13 @@ function useCrmStoreInternal() {
 
   const fetchReferralDocuments = async (referralId: string): Promise<ClientDocument[]> => {
     try {
-      const res = await fetch(`/api/partner/referrals/${encodeURIComponent(referralId)}/documents`);
+      const token = typeof window !== 'undefined'
+        ? (localStorage.getItem('agx_crm_token') || localStorage.getItem('agx_crm_partner_token'))
+        : null;
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch(`/api/partner/referrals/${encodeURIComponent(referralId)}/documents`, { headers });
       const data = await res.json();
       if (data.success && Array.isArray(data.documents)) {
         setPartnerReferrals(prev => prev.map(r => {
@@ -2686,16 +2891,29 @@ function useCrmStoreInternal() {
     }
   };
 
-  const recordPartnerPayout = (payout: Omit<PartnerPayout, 'id' | 'createdAt'>) => {
+  const recordPartnerPayout = async (payout: Omit<PartnerPayout, 'id' | 'createdAt'>): Promise<boolean> => {
     const tempId = generateUUID();
-    const newPayout: PartnerPayout = {
+    const tdsRate = payout.tdsRate ?? 0.05;
+    const tdsAmount = payout.tdsAmount ?? Math.round((payout.amount || 0) * tdsRate);
+    const netDisbursed = payout.netDisbursed ?? Math.max(0, (payout.amount || 0) - tdsAmount);
+    const voucherNumber = payout.voucherNumber || `VCH-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+
+    const enrichedPayout = {
       ...payout,
+      tdsRate,
+      tdsAmount,
+      netDisbursed,
+      voucherNumber
+    };
+
+    const newPayout: PartnerPayout = {
+      ...enrichedPayout,
       id: tempId,
       createdAt: new Date().toISOString()
     };
     setPartnerPayouts(prev => [newPayout, ...prev]);
 
-    // Deduct from partner pending earnings and increase paid earnings ONLY IF status is 'Completed'
+    const prevPartnerSnapshot = partners.find(p => p.id === payout.partnerId);
     if (payout.status === 'Completed') {
       setPartners(prev => prev.map(p => {
         if (p.id === payout.partnerId) {
@@ -2710,34 +2928,29 @@ function useCrmStoreInternal() {
         }
         return p;
       }));
-
-      // Automatically create ledger expense for P&L parity
-      const partnerObj = partners.find(p => p.id === payout.partnerId);
-      const expTempId = generateUUID();
-      const newExpense: Expense = {
-        id: expTempId,
-        category: 'Other',
-        amount: payout.amount,
-        expenseDate: payout.payoutDate || new Date().toISOString().split('T')[0],
-        vendor: payout.partnerName || partnerObj?.name || 'Affiliate Partner',
-        description: `Partner Commission Payout (Ref: ${payout.transactionRef || tempId})`,
-        paymentMethod: payout.paymentMethod || 'UPI',
-        status: 'Approved',
-        createdAt: new Date().toISOString()
-      };
-      setExpenses(prev => [newExpense, ...prev]);
-      crmService.createExpense(newExpense).catch(err => console.warn('MySQL commission expense insert err:', err));
     }
 
-    logAudit('CREATE', 'Partner', tempId, `${payout.status === 'Completed' ? 'Disbursed' : 'Requested'} partner payout of ₹${payout.amount.toLocaleString('en-IN')} via ${payout.paymentMethod} (Status: ${payout.status || 'Pending'})`);
-    toast.success(
-      payout.status === 'Completed' ? 'Commission Paid Out' : 'Payout Request Submitted',
-      `₹${payout.amount.toLocaleString('en-IN')} ${payout.status === 'Completed' ? 'logged as paid to partner and added to ledger expenses.' : 'submitted for finance approval.'}`
-    );
-
-    crmService.createPartnerPayout(payout).then(saved => {
-      setPartnerPayouts(prev => prev.map(p => p.id === tempId ? saved : p));
-    }).catch(err => console.warn('MySQL record payout err:', err));
+    try {
+      const saved = await crmService.createPartnerPayout({ ...enrichedPayout, id: tempId });
+      setPartnerPayouts(prev => prev.map(p => p.id === tempId ? {
+        ...saved,
+        partnerName: saved.partnerName || payout.partnerName
+      } : p));
+      logAudit('CREATE', 'Partner', saved.id || tempId, `${payout.status === 'Completed' ? 'Disbursed' : 'Requested'} partner payout of ₹${payout.amount.toLocaleString('en-IN')} via ${payout.paymentMethod} (Status: ${payout.status || 'Pending'})`);
+      toast.success(
+        payout.status === 'Completed' ? 'Commission Paid Out' : 'Payout Request Submitted',
+        `₹${payout.amount.toLocaleString('en-IN')} ${payout.status === 'Completed' ? 'logged as paid to partner & reconciled in P&L.' : 'submitted for finance approval.'}`
+      );
+      return true;
+    } catch (err: any) {
+      // Roll back optimistic state on validation/server failure
+      setPartnerPayouts(prev => prev.filter(p => p.id !== tempId));
+      if (payout.status === 'Completed' && prevPartnerSnapshot) {
+        setPartners(prev => prev.map(p => p.id === prevPartnerSnapshot.id ? prevPartnerSnapshot : p));
+      }
+      toast.error('Payout Request Failed', err?.message || 'Unable to process partner payout request.');
+      return false;
+    }
   };
 
   const updatePartnerPayout = async (payoutId: string, updates: Partial<PartnerPayout>) => {
@@ -2746,7 +2959,6 @@ function useCrmStoreInternal() {
 
     setPartnerPayouts(prev => prev.map(p => p.id === payoutId ? { ...p, ...updates } : p));
 
-    // If status transitioned to 'Completed', deduct pending and credit paid on partner, plus record expense
     if (updates.status === 'Completed' && existing.status !== 'Completed') {
       const payoutAmount = updates.amount !== undefined ? updates.amount : existing.amount;
       const partnerId = existing.partnerId;
@@ -2765,31 +2977,67 @@ function useCrmStoreInternal() {
         return p;
       }));
 
-      // Automatically create expense
-      const partnerObj = partners.find(p => p.id === partnerId);
-      const expTempId = generateUUID();
-      const newExpense: Expense = {
-        id: expTempId,
-        category: 'Other',
-        amount: payoutAmount,
-        expenseDate: updates.payoutDate || existing.payoutDate || new Date().toISOString().split('T')[0],
-        vendor: existing.partnerName || partnerObj?.name || 'Affiliate Partner',
-        description: `Partner Commission Payout (Ref: ${updates.transactionRef || existing.transactionRef || payoutId})`,
-        paymentMethod: updates.paymentMethod || existing.paymentMethod || 'UPI',
-        status: 'Approved',
-        createdAt: new Date().toISOString()
-      };
-      setExpenses(prev => [newExpense, ...prev]);
-      crmService.createExpense(newExpense).catch(err => console.warn('MySQL commission expense insert err:', err));
-
       logAudit('UPDATE', 'Partner', payoutId, `Approved partner payout of ₹${payoutAmount.toLocaleString('en-IN')} for ${existing.partnerName || 'Partner'}`);
-      toast.success('Payout Approved & Disbursed', `₹${payoutAmount.toLocaleString('en-IN')} marked as Completed and logged to Expenses.`);
+      toast.success('Payout Approved & Disbursed', `₹${payoutAmount.toLocaleString('en-IN')} marked as Completed & reconciled in P&L.`);
     }
 
     try {
       await crmService.updatePartnerPayout(payoutId, updates);
+      refreshFromCloud(true);
     } catch (err) {
-      console.warn('MySQL update payout err:', err);
+      handleSyncFailure('Partner Payout Update', err);
+    }
+  };
+
+  const rejectPartnerPayout = async (payoutId: string, reason = 'Rejected during finance verification') => {
+    const existing = partnerPayouts.find(p => p.id === payoutId);
+    if (!existing) return;
+
+    try {
+      const res = await apiClient.post<any>(`/crm/partner_payouts/${encodeURIComponent(payoutId)}/reject`, { reason });
+      if (!res?.success) {
+        throw new Error(res?.error || 'Failed to reject partner payout');
+      }
+      setPartnerPayouts(prev => prev.map(p => p.id === payoutId ? {
+        ...p,
+        status: 'Rejected',
+        notes: res.data?.notes || reason
+      } : p));
+      toast.warning('Payout Request Rejected', `₹${existing.amount.toLocaleString('en-IN')} returned to partner available balance.`);
+      refreshFromCloud(true);
+    } catch (err) {
+      handleSyncFailure('Partner Payout Rejection', err);
+    }
+  };
+
+  const verifyUtrClaim = async (
+    claim: { referralId: string; utrId: string; utrNumber: string; amount: number; paymentDate?: string; clientName?: string },
+    approve: boolean
+  ) => {
+    try {
+      const paymentId = generateUUID();
+      const outcome = await crmService.verifyPartnerUtrClaim(claim.referralId, {
+        utrId: claim.utrId,
+        utrNumber: claim.utrNumber,
+        amount: claim.amount,
+        paymentDate: claim.paymentDate,
+        approve,
+        paymentId
+      });
+      setPartnerReferrals(prev => prev.map(r => r.id === claim.referralId ? outcome.referral : r));
+      if (outcome.payment) {
+        setPayments(prev => prev.some(p => p.id === outcome.payment!.id) ? prev : [outcome.payment!, ...prev]);
+      }
+      toast.success(
+        approve ? 'UTR Claim Verified' : 'UTR Claim Rejected',
+        approve
+          ? `${claim.utrNumber} (₹${claim.amount.toLocaleString('en-IN')}) posted to Payments & reconciled for ${claim.clientName || 'Client'}.`
+          : `${claim.utrNumber} marked rejected.`
+      );
+      refreshFromCloud(true);
+    } catch (err) {
+      handleSyncFailure('UTR Claim Verification', err);
+      throw err;
     }
   };
 
@@ -2807,6 +3055,8 @@ function useCrmStoreInternal() {
     updateLeadStatus,
     deleteLead,
     addLeadActivity,
+    updateLeadActivity,
+    deleteLeadActivity,
     convertLeadToClient,
     clients: visibleClients,
     addClient,
@@ -2832,15 +3082,24 @@ function useCrmStoreInternal() {
     createInvoiceFromMilestone,
     payments: visiblePayments,
     recordPayment,
+    updatePayment,
     addPayment: recordPayment,
     deletePayment,
     expenses: visibleExpenses,
     addExpense,
+    updateExpense,
     deleteExpense,
     agreements: visibleAgreements,
     addAgreement,
+    addAgreementAsync,
     updateAgreement,
     deleteAgreement,
+    agreementTemplates,
+    addAgreementTemplate,
+    updateAgreementTemplate,
+    deleteAgreementTemplate,
+    sendAgreementForSigning,
+    voidAgreementSigning,
     documents: visibleDocuments,
     addDocument,
     deleteDocument,
@@ -2892,9 +3151,9 @@ function useCrmStoreInternal() {
     partnerEodReports,
     demoBookingRequests,
     gametapeReviews,
-    // Raw arrays for admin utilities
-    allClients: clients,
-    allProjects: projects,
+    // Raw arrays scoped consistently for active role
+    allClients: visibleClients,
+    allProjects: visibleProjects,
     createPartner,
     updatePartner,
     deletePartner,
@@ -2906,7 +3165,10 @@ function useCrmStoreInternal() {
     fetchReferralDocuments,
     recordPartnerPayout,
     updatePartnerPayout,
+    rejectPartnerPayout,
+    verifyUtrClaim,
     addPartnerEodReport,
+    updatePartnerEodReport,
     reviewPartnerEodReport,
     addDemoBookingRequest,
     updateDemoBookingRequest,
@@ -2918,6 +3180,10 @@ function useCrmStoreInternal() {
     syncError,
     refreshFromCloud,
     totalRevenue,
+    revenueCurrencyBreakdown,
+    outstandingCurrencyBreakdown,
+    companySettings,
+    updateCompanySettings,
     directExpensesTotal,
     partnerPayoutsTotal,
     totalExpenses,
@@ -2927,7 +3193,9 @@ function useCrmStoreInternal() {
     conversionRate,
     pipelineValue,
     taskCompletionRate,
+    batchMutateRecords,
     hasPermission,
+    canPerformAction,
     canAccessFinance,
     canAccessCredentials,
     canManageLeads,

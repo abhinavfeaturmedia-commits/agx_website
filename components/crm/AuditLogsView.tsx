@@ -9,6 +9,9 @@ import { AuditLog } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
 import { exportService } from '../../lib/exportService';
 import { toast } from '../../lib/toastStore';
+import { NativeModal } from '../ui/NativeModal';
+import { CustomSelect } from '../ui/CustomSelect';
+import { CustomDatePicker } from '../ui/CustomDatePicker';
 
 interface AuditLogsViewProps {
   store: ReturnType<typeof useCrmStore>;
@@ -19,7 +22,14 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
   const { auditLogs } = store;
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAction, setSelectedAction] = useState<string>('All');
+  const [selectedActor, setSelectedActor] = useState<string>('All');
+  const [selectedEntity, setSelectedEntity] = useState<string>('All');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
   const [selectedLogForDetails, setSelectedLogForDetails] = useState<AuditLog | null>(null);
+
+  const actorOptions = useMemo(() => Array.from(new Set(auditLogs.map(l => l.userName).filter(Boolean))).sort(), [auditLogs]);
+  const entityOptions = useMemo(() => Array.from(new Set(auditLogs.map(l => l.entityType).filter(Boolean))).sort(), [auditLogs]);
 
   // Audit KPI Metrics
   const auditMetrics = useMemo(() => {
@@ -46,9 +56,15 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
         (log.entityId && log.entityId.toLowerCase().includes(q));
 
       const matchesAction = selectedAction === 'All' || log.actionType === selectedAction;
-      return matchesSearch && matchesAction;
+      const matchesActor = selectedActor === 'All' || log.userName === selectedActor;
+      const matchesEntity = selectedEntity === 'All' || log.entityType === selectedEntity;
+      const dayKey = String(log.createdAt || '').slice(0, 10);
+      const matchesFrom = !fromDate || (dayKey && dayKey >= fromDate);
+      const matchesTo = !toDate || (dayKey && dayKey <= toDate);
+
+      return matchesSearch && matchesAction && matchesActor && matchesEntity && matchesFrom && matchesTo;
     });
-  }, [auditLogs, searchQuery, selectedAction]);
+  }, [auditLogs, searchQuery, selectedAction, selectedActor, selectedEntity, fromDate, toDate]);
 
   const handleExportCsv = () => {
     exportService.exportToCsv('agx_audit_trail', filteredLogs.map(log => ({
@@ -88,10 +104,20 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
       onNavigate('tasks', log.entityId);
     } else if (entity.includes('credential') || entity.includes('vault')) {
       onNavigate('vault', log.entityId);
-    } else if (entity.includes('invoice') || entity.includes('payment') || entity.includes('expense')) {
+    } else if (entity.includes('quotation')) {
+      onNavigate('finance', log.entityId ? `quote:${log.entityId}` : undefined);
+    } else if (entity.includes('invoice')) {
       onNavigate('finance', log.entityId);
+    } else if (entity.includes('payment') || entity.includes('expense')) {
+      onNavigate('finance');
     } else if (entity.includes('agreement') || entity.includes('document')) {
       onNavigate('documents', log.entityId);
+    } else if (entity.includes('issue')) {
+      onNavigate('issues', log.entityId);
+    } else if (entity.includes('partner')) {
+      onNavigate('partners', log.entityId);
+    } else if (entity.includes('user')) {
+      onNavigate('settings', log.entityId);
     }
   };
 
@@ -131,7 +157,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
                 {auditMetrics.totalEvents} Events
               </span>
               <span className="text-xs text-indigo-600 font-bold flex items-center gap-1 mt-1 tabular-nums">
-                <Clock size={13} /> Real-time PostgreSQL Ledger
+                <Clock size={13} /> Real-time MySQL Ledger
               </span>
             </div>
             <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shadow-xs">
@@ -193,8 +219,8 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
       </div>
 
       {/* Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-gray-100 shadow-sm">
-        <div className="relative w-full sm:w-80">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-gray-100 shadow-sm">
+        <div className="relative w-full lg:w-72">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
@@ -205,22 +231,70 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
           />
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <span className="text-xs font-semibold text-gray-500">Action:</span>
-          <select
+        <div className="flex items-center gap-2 flex-wrap w-full lg:w-auto">
+          <CustomSelect
             value={selectedAction}
-            onChange={(e) => setSelectedAction(e.target.value)}
-            className="bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 rounded-xl px-3 py-2 outline-none cursor-pointer"
+            onChange={(val) => setSelectedAction(val)}
+            ariaLabel="Filter audit logs by action"
+            className="w-full sm:w-auto min-w-[155px]"
+            triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+            options={[
+              { value: 'All', label: `All Actions (${auditLogs.length})` },
+              { value: 'STATUS_CHANGE', label: 'Status Changes' },
+              { value: 'CONVERT_LEAD', label: 'Lead Conversions' },
+              { value: 'PAYMENT_RECORDED', label: 'Payments' },
+              { value: 'REVEAL_SECRET', label: 'Secret Reveals' },
+              { value: 'LOGIN_FAILED', label: 'Failed Logins' },
+              { value: 'CREATE', label: 'Record Creations' },
+              { value: 'UPDATE', label: 'Record Updates' },
+              { value: 'DELETE', label: 'Deletions' },
+            ]}
+          />
+          <CustomSelect
+            value={selectedActor}
+            onChange={(val) => setSelectedActor(val)}
+            ariaLabel="Filter audit logs by actor"
+            className="w-full sm:w-auto min-w-[140px]"
+            triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+            options={[
+              { value: 'All', label: 'All Actors' },
+              ...actorOptions.map(a => ({ value: a, label: a }))
+            ]}
+          />
+          <CustomSelect
+            value={selectedEntity}
+            onChange={(val) => setSelectedEntity(val)}
+            ariaLabel="Filter audit logs by entity"
+            className="w-full sm:w-auto min-w-[135px]"
+            triggerClassName="bg-gray-50 border-gray-200 text-xs font-semibold text-gray-700 py-2"
+            options={[
+              { value: 'All', label: 'All Entities' },
+              ...entityOptions.map(ent => ({ value: ent, label: ent }))
+            ]}
+          />
+          <CustomDatePicker
+            ariaLabel="From date"
+            placeholder="From date"
+            value={fromDate}
+            onChange={(val) => setFromDate(val)}
+            className="w-full sm:w-44"
+            triggerClassName="px-2.5 py-2 text-gray-700"
+          />
+          <CustomDatePicker
+            ariaLabel="To date"
+            placeholder="To date"
+            value={toDate}
+            onChange={(val) => setToDate(val)}
+            className="w-full sm:w-44"
+            triggerClassName="px-2.5 py-2 text-gray-700"
+          />
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer shrink-0"
           >
-            <option value="All">All Actions ({auditLogs.length})</option>
-            <option value="STATUS_CHANGE">Status Changes</option>
-            <option value="CONVERT_LEAD">Lead Conversions</option>
-            <option value="PAYMENT_RECORDED">Payments</option>
-            <option value="REVEAL_SECRET">Secret Reveals</option>
-            <option value="CREATE">Record Creations</option>
-            <option value="UPDATE">Record Updates</option>
-            <option value="DELETE">Deletions</option>
-          </select>
+            <Download size={13} /> Export CSV
+          </button>
         </div>
       </div>
 
@@ -228,7 +302,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
       <div className="bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider">
+            <thead className="bg-gray-50 border-b border-gray-100 text-gray-400 font-bold uppercase text-[10px] tracking-wider whitespace-nowrap">
               <tr>
                 <th className="py-3.5 px-5">Timestamp</th>
                 <th className="py-3.5 px-4">User</th>
@@ -295,103 +369,105 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ store, onNavigate 
       </div>
 
       {/* 360° Audit Event Inspection Drawer */}
-      <AnimatePresence>
+      <NativeModal
+        isOpen={!!selectedLogForDetails}
+        onClose={() => setSelectedLogForDetails(null)}
+        variant="drawer"
+        titleId="audit-inspection-title"
+        className="bg-white w-full max-w-lg h-full shadow-2xl overflow-y-auto flex flex-col p-6 sm:p-8 justify-between"
+      >
         {selectedLogForDetails && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, x: 400 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 400 }}
-              className="bg-white w-full max-w-lg h-full shadow-2xl overflow-y-auto flex flex-col p-6 sm:p-8 justify-between"
-            >
-              <div>
-                {/* Header */}
-                <div className="flex items-start justify-between pb-5 border-b border-gray-100">
-                  <div>
-                    <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-md border ${getActionBadge(selectedLogForDetails.actionType)} inline-block mb-2`}>
-                      {selectedLogForDetails.actionType}
-                    </span>
-                    <h2 className="text-lg font-extrabold text-gray-900">Audit Trail Event Inspection</h2>
-                    <span className="text-xs text-gray-400 font-mono">Log ID: {selectedLogForDetails.id}</span>
-                  </div>
-                  <button
-                    onClick={() => setSelectedLogForDetails(null)}
-                    className="p-2 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-900 cursor-pointer"
-                  >
-                    <X size={20} />
-                  </button>
+          <>
+            <div>
+              {/* Header */}
+              <div className="flex items-start justify-between pb-5 border-b border-gray-100">
+                <div>
+                  <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-md border ${getActionBadge(selectedLogForDetails.actionType)} inline-block mb-2`}>
+                    {selectedLogForDetails.actionType}
+                  </span>
+                  <h2 id="audit-inspection-title" className="text-lg font-extrabold text-gray-900">Audit Trail Event Inspection</h2>
+                  <span className="text-xs text-gray-400 font-mono">Log ID: {selectedLogForDetails.id}</span>
                 </div>
-
-                {/* Event Metadata */}
-                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 space-y-2.5 my-4 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Timestamp:</span>
-                    <strong className="text-gray-900 font-mono">{new Date(selectedLogForDetails.createdAt).toLocaleString()}</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">User / Actor:</span>
-                    <strong className="text-gray-900">{selectedLogForDetails.userName} ({selectedLogForDetails.userRole})</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Entity Type:</span>
-                    <strong className="text-gray-900">{selectedLogForDetails.entityType}</strong>
-                  </div>
-                  {selectedLogForDetails.entityId && (
-                    <div className="flex justify-between">
-                      <span className="text-gray-400">Entity ID:</span>
-                      <span className="font-mono text-gray-700">{selectedLogForDetails.entityId}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Human-Readable Description */}
-                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 mb-4">
-                  <span className="font-bold text-gray-900 block text-xs mb-1">Activity Summary:</span>
-                  <p className="text-xs text-gray-700 leading-relaxed">
-                    {selectedLogForDetails.description}
-                  </p>
-                </div>
-
-                {/* State Diff Inspector */}
-                {selectedLogForDetails.beforeState && selectedLogForDetails.afterState && (
-                  <div className="space-y-2 mb-4">
-                    <span className="font-bold text-gray-900 block text-xs">State Mutation Diff:</span>
-                    <div className="grid grid-cols-2 gap-2 text-xs font-mono">
-                      <div className="p-3 bg-rose-50 border border-rose-100 rounded-xl overflow-x-auto">
-                        <span className="text-[10px] text-rose-700 font-bold block mb-1">Before State</span>
-                        <pre className="text-[10px] text-rose-900">{JSON.stringify(selectedLogForDetails.beforeState, null, 2)}</pre>
-                      </div>
-                      <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl overflow-x-auto">
-                        <span className="text-[10px] text-emerald-700 font-bold block mb-1">After State</span>
-                        <pre className="text-[10px] text-emerald-900">{JSON.stringify(selectedLogForDetails.afterState, null, 2)}</pre>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Drawer Footer & Linkages */}
-              <div className="pt-4 border-t border-gray-100 flex items-center justify-between gap-2">
-                {selectedLogForDetails.entityId && (
-                  <button
-                    type="button"
-                    onClick={() => handleNavigateEntity(selectedLogForDetails)}
-                    className="px-4 py-2.5 bg-black hover:bg-gray-800 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
-                  >
-                    Inspect {selectedLogForDetails.entityType} <ArrowRight size={13} />
-                  </button>
-                )}
                 <button
+                  type="button"
                   onClick={() => setSelectedLogForDetails(null)}
-                  className="px-4 py-2.5 border border-gray-200 font-bold text-xs rounded-xl hover:bg-gray-50 cursor-pointer ml-auto"
+                  aria-label="Close inspection drawer"
+                  className="p-2 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-900 cursor-pointer"
                 >
-                  Close
+                  <X size={20} />
                 </button>
               </div>
-            </motion.div>
-          </div>
+
+              {/* Event Metadata */}
+              <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 space-y-2.5 my-4 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-400 shrink-0">Timestamp:</span>
+                  <strong className="text-gray-900 font-mono text-right">{new Date(selectedLogForDetails.createdAt).toLocaleString()}</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-400 shrink-0">User / Actor:</span>
+                  <strong className="text-gray-900 text-right">{selectedLogForDetails.userName} ({selectedLogForDetails.userRole})</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-400 shrink-0">Entity Type:</span>
+                  <strong className="text-gray-900 text-right">{selectedLogForDetails.entityType}</strong>
+                </div>
+                {selectedLogForDetails.entityId && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-gray-400 shrink-0">Entity ID:</span>
+                    <span className="font-mono text-gray-700 break-all text-right">{selectedLogForDetails.entityId}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Human-Readable Description */}
+              <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100 mb-4">
+                <span className="font-bold text-gray-900 block text-xs mb-1">Activity Summary:</span>
+                <p className="text-xs text-gray-700 leading-relaxed">
+                  {selectedLogForDetails.description}
+                </p>
+              </div>
+
+              {/* State Diff Inspector */}
+              {selectedLogForDetails.beforeState && selectedLogForDetails.afterState && (
+                <div className="space-y-2 mb-4">
+                  <span className="font-bold text-gray-900 block text-xs">State Mutation Diff:</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
+                    <div className="p-3 bg-rose-50 border border-rose-100 rounded-xl overflow-x-auto">
+                      <span className="text-[10px] text-rose-700 font-bold block mb-1">Before State</span>
+                      <pre className="text-[10px] text-rose-900">{JSON.stringify(selectedLogForDetails.beforeState, null, 2)}</pre>
+                    </div>
+                    <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl overflow-x-auto">
+                      <span className="text-[10px] text-emerald-700 font-bold block mb-1">After State</span>
+                      <pre className="text-[10px] text-emerald-900">{JSON.stringify(selectedLogForDetails.afterState, null, 2)}</pre>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Drawer Footer & Linkages */}
+            <div className="pt-4 border-t border-gray-100 flex items-center justify-between gap-2">
+              {selectedLogForDetails.entityId && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateEntity(selectedLogForDetails)}
+                  className="px-4 py-2.5 bg-black hover:bg-gray-800 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+                >
+                  Inspect {selectedLogForDetails.entityType} <ArrowRight size={13} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedLogForDetails(null)}
+                className="px-4 py-2.5 border border-gray-200 font-bold text-xs rounded-xl hover:bg-gray-50 cursor-pointer ml-auto"
+              >
+                Close
+              </button>
+            </div>
+          </>
         )}
-      </AnimatePresence>
+      </NativeModal>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   LayoutDashboard, Users, IndianRupee, Wallet, Sparkles, CreditCard,
@@ -8,9 +8,9 @@ import {
   MessageSquare, ChevronDown, CheckCheck, Send, Zap, Award, Sliders,
   ArrowDownRight, Eye, EyeOff, KeyRound, Percent, DollarSign, CheckCircle,
   User, Lock, Bell, Globe, Search, Layers, Briefcase, UserCheck, CheckSquare,
-  HelpCircle, ArrowRight, Scale, Folder, UploadCloud, File, Paperclip, Loader2, Trash2
+  HelpCircle, ArrowRight, Scale, Folder, UploadCloud, File, Paperclip, Loader2, Trash2, X
 } from 'lucide-react';
-import { Partner, PartnerReferral, PartnerPayout, PartnerPayoutDetails, ClientDocument, calculatePartnerTier, getEffectivePartnerRate } from '../../types/crm';
+import { Partner, PartnerReferral, PartnerPayout, PartnerPayoutDetails, ClientDocument, calculatePartnerTier, getEffectivePartnerRate, SOP_STAGE_TO_DEAL_STATUS } from '../../types/crm';
 import { useCrmStore } from '../../lib/crmStore';
 import { authService } from '../../lib/authService';
 import { toast } from '../../lib/toastStore';
@@ -31,6 +31,7 @@ import { SopPipelineView } from './sop/SopPipelineView';
 import { SprintFocusModal } from './sop/SprintFocusModal';
 import { AgxProductCategory, AGX_PRODUCT_CATEGORIES, LeadStageSop, CLIENT_BUDGET_OPTIONS } from '../../types/crm';
 import { CustomSelect } from '../ui/CustomSelect';
+import { NativeModal } from '../ui/NativeModal';
 
 interface PartnerPortalProps {
   initialPartner?: Partner | null;
@@ -58,10 +59,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   }, [activeSessionPartner, onLogout]);
 
   const [partner, setPartner] = useState<Partner | null>(activeSessionPartner || null);
-
-  if (!partner) {
-    return null;
-  }
+  const partnerIdSafe = partner?.id || '';
 
   // Active navigation tab (matching Admin CRM views)
   const [activeTab, setActiveTab] = useState<PartnerTab>('dashboard');
@@ -74,6 +72,37 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [isTermsModalOpen, setIsTermsModalOpen] = useState(false);
+  const notifContainerRef = useRef<HTMLDivElement>(null);
+  const profileContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isNotifDrawerOpen && !isProfileMenuOpen && !isMobileMoreOpen) return;
+
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (isNotifDrawerOpen && notifContainerRef.current && !notifContainerRef.current.contains(target)) {
+        setIsNotifDrawerOpen(false);
+      }
+      if (isProfileMenuOpen && profileContainerRef.current && !profileContainerRef.current.contains(target)) {
+        setIsProfileMenuOpen(false);
+      }
+    };
+
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsNotifDrawerOpen(false);
+        setIsProfileMenuOpen(false);
+        setIsMobileMoreOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isNotifDrawerOpen, isProfileMenuOpen, isMobileMoreOpen]);
 
   // SOP Modals state
   const [selectedReferralForManage, setSelectedReferralForManage] = useState<PartnerReferral | null>(null);
@@ -119,29 +148,29 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [showStandardTiersWhenCustom, setShowStandardTiersWhenCustom] = useState(false);
 
   // Editable Partner Profile State
-  const [editName, setEditName] = useState(partner.name || '');
-  const [editCompany, setEditCompany] = useState(partner.company || '');
-  const [editPhone, setEditPhone] = useState(partner.phone || '');
-  const [editBio, setEditBio] = useState(partner.notes || '');
-  const [editPanTaxId, setEditPanTaxId] = useState(partner.payoutDetails?.panTaxId || '');
+  const [editName, setEditName] = useState(partner?.name || '');
+  const [editCompany, setEditCompany] = useState(partner?.company || '');
+  const [editPhone, setEditPhone] = useState(partner?.phone || '');
+  const [editBio, setEditBio] = useState(partner?.notes || '');
+  const [editPanTaxId, setEditPanTaxId] = useState(partner?.payoutDetails?.panTaxId || '');
 
   // Editable Payout Settings State
   const [editPayoutMethod, setEditPayoutMethod] = useState<'UPI' | 'Bank Transfer' | 'PayPal' | 'Wire'>(
-    partner.payoutMethod || 'UPI'
+    partner?.payoutMethod || 'UPI'
   );
-  const [editUpiId, setEditUpiId] = useState(partner.payoutDetails?.upiId || '');
-  const [editBankName, setEditBankName] = useState(partner.payoutDetails?.bankName || '');
-  const [editAccountNumber, setEditAccountNumber] = useState(partner.payoutDetails?.accountNumber || '');
-  const [editAccountName, setEditAccountName] = useState(partner.payoutDetails?.accountName || partner.name || '');
-  const [editIfsc, setEditIfsc] = useState(partner.payoutDetails?.ifsc || '');
-  const [editPaypalEmail, setEditPaypalEmail] = useState(partner.payoutDetails?.paypalEmail || partner.email || '');
-  const [editSwiftCode, setEditSwiftCode] = useState(partner.payoutDetails?.swiftCode || '');
-  const [editWireDetails, setEditWireDetails] = useState(partner.payoutDetails?.wireDetails || '');
+  const [editUpiId, setEditUpiId] = useState(partner?.payoutDetails?.upiId || '');
+  const [editBankName, setEditBankName] = useState(partner?.payoutDetails?.bankName || '');
+  const [editAccountNumber, setEditAccountNumber] = useState(partner?.payoutDetails?.accountNumber || '');
+  const [editAccountName, setEditAccountName] = useState(partner?.payoutDetails?.accountName || partner?.name || '');
+  const [editIfsc, setEditIfsc] = useState(partner?.payoutDetails?.ifsc || '');
+  const [editPaypalEmail, setEditPaypalEmail] = useState(partner?.payoutDetails?.paypalEmail || partner?.email || '');
+  const [editSwiftCode, setEditSwiftCode] = useState(partner?.payoutDetails?.swiftCode || '');
+  const [editWireDetails, setEditWireDetails] = useState(partner?.payoutDetails?.wireDetails || '');
   const [editAutoPayoutThreshold, setEditAutoPayoutThreshold] = useState<number>(
-    partner.payoutDetails?.autoPayoutThreshold || 1000
+    partner?.payoutDetails?.autoPayoutThreshold || 1000
   );
   const [editNotifyOnWhatsApp, setEditNotifyOnWhatsApp] = useState<boolean>(
-    partner.payoutDetails?.notifyOnWhatsApp ?? true
+    partner?.payoutDetails?.notifyOnWhatsApp ?? true
   );
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [profileSaveSuccess, setProfileSaveSuccess] = useState<string | null>(null);
@@ -160,7 +189,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
   const [hasExistingPassword, setHasExistingPassword] = useState<boolean>(() => {
-    return Boolean(partner.hasPassword || partner.passwordHash || (partner.payoutDetails as any)?.passwordHash);
+    return Boolean(partner?.hasPassword || partner?.passwordHash || (partner?.payoutDetails as any)?.passwordHash);
   });
 
   // Time-of-day greeting
@@ -192,17 +221,22 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     if (partnerId) {
       (async () => {
         try {
-          const res = await apiClient.get<any>('/crm/partners');
-          const data = (res.data || []).find((p: any) => p.id === partnerId);
+          const res = await apiClient.get<any>('/partner/dashboard');
+          const data = res.data?.partner;
 
           if (data) {
-            const freshPartner = mapPartnerFromDb(data);
+            const freshPartner: Partner = (data.referralCode && !data.referral_code)
+              ? { ...(partner || activeSessionPartner), ...data }
+              : mapPartnerFromDb(data);
             setPartner(freshPartner);
             authService.setPartnerSession(freshPartner);
             if (onPartnerUpdated) onPartnerUpdated(freshPartner);
 
             const hasDbPassword = Boolean(
-              data.password_hash || (data.payout_details as any)?.passwordHash
+              data.hasPassword ||
+              data.password_hash ||
+              (data.payoutDetails as any)?.passwordHash ||
+              (data.payout_details as any)?.passwordHash
             );
             setHasExistingPassword(hasDbPassword);
 
@@ -231,24 +265,35 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   }, []);
 
   // Referral link
+  const safeReferralCode = partner?.referralCode || '';
   const referralUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}/?ref=${encodeURIComponent(partner.referralCode)}`
-    : `https://agxperience.com/?ref=${partner.referralCode}`;
+    ? `${window.location.origin}/?ref=${encodeURIComponent(safeReferralCode)}`
+    : `https://agxperience.com/?ref=${safeReferralCode}`;
 
   const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(
     referralUrl
   )}&color=0c0f17&bgcolor=ffffff&format=svg`;
 
-  // Calculate active monthly billing volume across all partner direct referrals & CRM leads
+  // Calculate active monthly collected volume across partner direct referrals in the current calendar month
+  const currentMonthPrefix = useMemo(() => new Date().toISOString().slice(0, 7), []);
+
   const initialBillingVolume = useMemo(() => {
-    const directReferrals = store.partnerReferrals.filter(r => r.partnerId === partner.id);
-    const directVal = directReferrals.reduce((acc, r) => acc + (r.dealValue || 0), 0);
-    const directPaid = directReferrals.reduce((acc, r) => acc + (r.totalPaid || 0), 0);
-    return Math.max(directVal, directPaid);
-  }, [store.partnerReferrals, partner.id]);
+    if (!partnerIdSafe) return 0;
+    const directReferrals = store.partnerReferrals.filter(r => r.partnerId === partnerIdSafe);
+    const monthlyPaid = directReferrals
+      .filter(r => {
+        const refDate = (r.updatedAt || r.createdAt || '').slice(0, 7);
+        return !refDate || refDate === currentMonthPrefix;
+      })
+      .reduce((acc, r) => acc + (r.totalPaid || 0), 0);
+    // Fallback to cumulative settled collections when no monthly timestamped payouts exist
+    if (monthlyPaid > 0) return monthlyPaid;
+    return directReferrals.reduce((acc, r) => acc + (r.totalPaid || 0), 0);
+  }, [store.partnerReferrals, partnerIdSafe, currentMonthPrefix]);
 
   // Effective commission rate resolution (handles custom fixed percentage or dynamic volume tiers)
   const initialEffectiveRate = useMemo(() => {
+    if (!partner) return { rate: 0.10, percentage: 10, badgeLabel: 'Starter Tier', isCustom: false, reason: '' };
     return getEffectivePartnerRate(partner, initialBillingVolume);
   }, [partner, initialBillingVolume]);
 
@@ -257,6 +302,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
   // Filter referrals specifically for this partner & reconcile with store.leads
   const myReferrals = useMemo(() => {
+    if (!partner) return [];
     const directReferrals = store.partnerReferrals.filter(r => r.partnerId === partner.id);
     const existingLeadIds = new Set(directReferrals.map(r => r.leadId).filter(Boolean));
     const existingEmails = new Set(directReferrals.map(r => r.clientEmail?.toLowerCase()).filter(Boolean));
@@ -298,12 +344,13 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     }));
 
     return [...directReferrals, ...synthesizedReferrals];
-  }, [store.partnerReferrals, store.leads, partner.id, partner.referralCode, partnerRate, partner.name]);
+  }, [store.partnerReferrals, store.leads, partner, partnerRate]);
 
   // Filter payouts for this partner
   const myPayouts = useMemo(() => {
-    return store.partnerPayouts.filter(p => p.partnerId === partner.id);
-  }, [store.partnerPayouts, partner.id]);
+    if (!partnerIdSafe) return [];
+    return store.partnerPayouts.filter(p => p.partnerId === partnerIdSafe);
+  }, [store.partnerPayouts, partnerIdSafe]);
 
   // Key Calculations
   const totalReferredClients = myReferrals.length;
@@ -313,10 +360,12 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
   const totalPipelineValue = myReferrals.reduce((acc, r) => acc + (r.dealValue || 0), 0);
   const totalClientPaymentsReceived = myReferrals.reduce((acc, r) => acc + (r.totalPaid || 0), 0);
-  const activeBillingVolume = Math.max(totalClientPaymentsReceived, totalPipelineValue);
+  // Tier volume tracks collected client cash (current month if available, else cumulative collected)
+  const activeBillingVolume = initialBillingVolume > 0 ? initialBillingVolume : totalClientPaymentsReceived;
 
-  // Fully reconciled Effective Partner Rate & Tier with complete deal billing volume
+  // Fully reconciled Effective Partner Rate & Tier with collected billing volume
   const effectivePartnerRateInfo = useMemo(() => {
+    if (!partner) return { rate: 0.10, percentage: 10, badgeLabel: 'Starter Tier', isCustom: false, reason: '' };
     return getEffectivePartnerRate(partner, activeBillingVolume);
   }, [partner, activeBillingVolume]);
 
@@ -328,27 +377,33 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
   const totalCommissionEarned = myReferrals.reduce((acc, r) => acc + (r.commissionEarned || 0), 0);
   const totalCommissionPaidOut = myPayouts
-    .filter(p => p.status === 'Completed')
+    .filter(p => {
+      const s = String(p.status || '').toLowerCase();
+      return s === 'completed' || s === 'paid';
+    })
     .reduce((acc, p) => acc + p.amount, 0);
-  const availablePendingPayout = Math.max(0, totalCommissionEarned - totalCommissionPaidOut);
+  const totalPendingWithdrawalRequests = myPayouts
+    .filter(p => String(p.status || '').toLowerCase() === 'pending')
+    .reduce((acc, p) => acc + p.amount, 0);
+  const availablePendingPayout = Math.max(0, totalCommissionEarned - totalCommissionPaidOut - totalPendingWithdrawalRequests);
 
   // Copy helpers
   const handleCopyCode = () => {
-    navigator.clipboard.writeText(partner.referralCode);
+    navigator.clipboard.writeText(safeReferralCode).catch(() => {});
     setCopiedCode(true);
-    toast.success('Referral Code Copied!', partner.referralCode);
+    toast.success('Referral Code Copied!', safeReferralCode);
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(referralUrl);
+    navigator.clipboard.writeText(referralUrl).catch(() => {});
     setCopiedLink(true);
     toast.success('Referral Link Copied!', 'Share this URL with prospective clients.');
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
   const handleCopyPitch = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(text).catch(() => {});
     setCopiedPitchId(id);
     toast.success('Pitch Script Copied!', 'Ready to paste into WhatsApp, LinkedIn, or Email.');
     setTimeout(() => setCopiedPitchId(null), 2500);
@@ -479,8 +534,9 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   };
 
   // Request Payout
-  const handleRequestPayout = (e: React.FormEvent) => {
+  const handleRequestPayout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!partner) return;
     const reqAmt = Number(payoutRequestAmount);
     if (!reqAmt || reqAmt <= 0) {
       toast.error('Invalid Amount', 'Please enter a valid payout amount.');
@@ -496,23 +552,28 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       return;
     }
 
-    store.recordPartnerPayout({
+    const panNormalized = (partner.payoutDetails?.panTaxId || editPanTaxId || '').trim().toUpperCase();
+    if (!panNormalized || !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNormalized)) {
+      toast.error('PAN / Tax ID Required', 'Please save a valid 10-character PAN (e.g. ABCDE1234F) in Profile & Settings before requesting payout.');
+      return;
+    }
+
+    const ok = await store.recordPartnerPayout({
       partnerId: partner.id,
       partnerName: partner.name,
       amount: reqAmt,
       payoutDate: new Date().toISOString().split('T')[0],
       paymentMethod: partner.payoutMethod || 'UPI',
       status: 'Pending',
+      panTaxId: panNormalized,
       notes: payoutNotes.trim() || 'Requested via AGX Partner Portal'
     });
 
-    toast.success(
-      'Payout Request Submitted 💸',
-      `₹${reqAmt.toLocaleString('en-IN')} requested. Our finance team will disburse via ${partner.payoutMethod || 'UPI'}.`
-    );
-    setIsPayoutModalOpen(false);
-    setPayoutRequestAmount('');
-    setPayoutNotes('');
+    if (ok) {
+      setIsPayoutModalOpen(false);
+      setPayoutRequestAmount('');
+      setPayoutNotes('');
+    }
   };
 
   // Save Partner Profile & Payout Coordinates
@@ -562,6 +623,10 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       }
     }
 
+    if (editPanTaxId.trim() && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(editPanTaxId.trim().toUpperCase())) {
+      errors.panTaxId = 'Enter a valid 10-character PAN (e.g. ABCDE1234F).';
+    }
+
     if (Object.keys(errors).length > 0) {
       setFormValidationErrors(errors);
       const firstError = Object.values(errors)[0];
@@ -600,8 +665,26 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       updatedAt: new Date().toISOString()
     };
 
+    if (!partner) return;
+
     try {
-      // 1. Optimistic Local Save (Instantly persist to memory, store, and active session)
+      // 1. Sync via Partner Self-Service API Endpoint
+      const payload: any = {
+        name: updatedPartner.name,
+        company: updatedPartner.company,
+        phone: updatedPartner.phone,
+        notes: updatedPartner.notes,
+        payout_method: editPayoutMethod,
+        payout_details: updatedDetails,
+        updated_at: new Date().toISOString()
+      };
+
+      const res = await apiClient.put('/partner/profile', payload);
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected profile update.');
+      }
+
+      // 2. Update store & local session state
       store.updatePartner(partner.id, {
         name: updatedPartner.name,
         company: updatedPartner.company,
@@ -622,25 +705,6 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       setProfileSaveSuccess('Partner profile and payout coordinates saved successfully! ✨');
       toast.success('Partner Profile Saved! ✨', 'Your coordinates have been saved and updated.');
       setTimeout(() => setProfileSaveSuccess(null), 6000);
-
-      // 2. Cloud MySQL Sync (Non-blocking background sync)
-      const payload: any = {
-        name: updatedPartner.name,
-        company: updatedPartner.company,
-        phone: updatedPartner.phone,
-        notes: updatedPartner.notes,
-        payout_method: editPayoutMethod,
-        payout_details: updatedDetails,
-        updated_at: new Date().toISOString()
-      };
-
-      apiClient.put(`/crm/partners/${partner.id}`, payload).then((res) => {
-        if (res && res.success && !res.deferred) {
-          console.log('[Partner Portal] MySQL cloud sync confirmed');
-        }
-      }).catch((syncErr) => {
-        console.warn('[Partner Portal] Database sync deferred (saved locally):', syncErr.message);
-      });
     } catch (err: any) {
       console.error('Error updating partner profile:', err);
       const errMsg = err?.message || 'Unable to update coordinates. Please retry.';
@@ -748,49 +812,127 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     return true;
   });
 
-  const todayStr = new Date().toISOString().split('T')[0];
-  const todayReport = (store.partnerEodReports || []).find(r => r.partnerId === partner.id && r.date === todayStr);
+  const nowLocal = new Date();
+  const todayStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+  const todayReport = (store.partnerEodReports || []).find(r => r.partnerId === partnerIdSafe && r.date === todayStr);
+
+  const materializeOrUpdateReferral = (referralId: string, patch: Partial<PartnerReferral> & { utrSubmission?: any }) => {
+    if (!partner) return;
+    if (referralId.startsWith('lead-ref-')) {
+      const synthetic = myReferrals.find(r => r.id === referralId);
+      if (synthetic) {
+        const realId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+        const { id: _dropId, createdAt: _dropC, updatedAt: _dropU, ...rest } = synthetic;
+        store.addPartnerReferral({
+          ...rest,
+          ...patch,
+          id: realId
+        });
+        setSelectedReferralForManage(prev => (prev && prev.id === referralId ? { ...synthetic, ...patch, id: realId } : prev));
+        return;
+      }
+    }
+    store.updatePartnerReferral(referralId, patch);
+  };
 
   const handleSaveQualification = (referralId: string, qualification: any) => {
-    store.updatePartnerReferral(referralId, {
+    const existing = myReferrals.find(r => r.id === referralId);
+    const advancedStages: LeadStageSop[] = [
+      'Demo Scheduled',
+      'Demo Completed',
+      'Proposal Requested',
+      'Proposal Sent',
+      'Negotiation / Decision Pending',
+      'Won — Advance Received',
+      'Lost'
+    ];
+    const keepStage = existing?.sopStage && advancedStages.includes(existing.sopStage);
+    const keepStatus = existing?.dealStatus && ['WON', 'IN PROGRESS', 'COMPLETED', 'PROPOSAL SENT', 'LOST'].includes(existing.dealStatus);
+    materializeOrUpdateReferral(referralId, {
       qualification,
-      sopStage: 'Qualified',
-      dealStatus: 'QUALIFIED'
+      sopStage: keepStage ? existing!.sopStage : 'Qualified',
+      dealStatus: keepStatus ? existing!.dealStatus : 'QUALIFIED'
     });
   };
 
-  const handleRequestDemo = (req: any) => {
-    store.addDemoBookingRequest(req);
+  const handleRequestDemo = async (req: any) => {
+    if (req.referralId && String(req.referralId).startsWith('lead-ref-')) {
+      const synthetic = myReferrals.find(r => r.id === req.referralId);
+      if (synthetic) {
+        const realId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+        const { id: _dropId, createdAt: _dropC, updatedAt: _dropU, ...rest } = synthetic;
+        try {
+          const savedRef = await store.addPartnerReferral({
+            ...rest,
+            sopStage: 'Demo Scheduled',
+            dealStatus: 'QUALIFIED',
+            id: realId
+          });
+          if (!savedRef) return;
+          await store.addDemoBookingRequest({ ...req, referralId: savedRef.id });
+        } catch (err) {
+          console.error('[handleRequestDemo] Failed to materialize referral before demo request:', err);
+        }
+        return;
+      }
+    }
+    await store.addDemoBookingRequest(req);
   };
 
   const handleUpdateStage = (referralId: string, stage: LeadStageSop) => {
-    store.updatePartnerReferral(referralId, {
+    const mappedStatus = SOP_STAGE_TO_DEAL_STATUS[stage] || 'CONTACTED';
+    materializeOrUpdateReferral(referralId, {
       sopStage: stage,
-      dealStatus: stage === 'Won — Advance Received' ? 'WON' : stage === 'Lost' ? 'LOST' : 'QUALIFIED'
+      dealStatus: mappedStatus as any
     });
   };
 
-  const handleUpdateProspect = (referralId: string, updates: Partial<PartnerReferral>) => {
-    store.updatePartnerReferral(referralId, updates);
-    setSelectedReferralForManage(prev => (prev && prev.id === referralId ? { ...prev, ...updates } : prev));
+  const handleUpdateProspect = (referralId: string, updates: Partial<PartnerReferral> & { utrSubmission?: any }) => {
+    materializeOrUpdateReferral(referralId, updates);
+    if (!referralId.startsWith('lead-ref-')) {
+      setSelectedReferralForManage(prev => (prev && prev.id === referralId ? { ...prev, ...updates } : prev));
+    }
   };
 
   const handleDeleteProspect = (referralId: string) => {
+    if (referralId.startsWith('lead-ref-')) {
+      const leadId = referralId.replace(/^lead-ref-/, '');
+      store.updateLead(leadId, { partnerId: undefined, partnerCode: undefined, partnerName: undefined });
+      toast.warning('Prospect Unlinked', 'Removed synthesized lead attribution from your referral pipeline.');
+      setSelectedReferralForManage(null);
+      return;
+    }
     store.deletePartnerReferral(referralId);
     setSelectedReferralForManage(null);
   };
 
   const handleSubmitEodReport = (report: any) => {
+    if (todayReport) {
+      store.updatePartnerEodReport(todayReport.id, report);
+      return;
+    }
     store.addPartnerEodReport(report);
   };
 
   const handleSaveFocus = (primary: AgxProductCategory, secondary: AgxProductCategory) => {
+    if (!partner) return;
     store.updatePartner(partner.id, {
       primaryProductFocus: primary,
       secondaryProductFocus: secondary
     });
-    setPartner(prev => prev ? { ...prev, primaryProductFocus: primary, secondaryProductFocus: secondary } : prev);
+    const updatedPartner = { ...partner, primaryProductFocus: primary, secondaryProductFocus: secondary };
+    setPartner(updatedPartner);
+    authService.setPartnerSession(updatedPartner);
+    if (onPartnerUpdated) onPartnerUpdated(updatedPartner);
   };
+
+  if (!partner) {
+    return null;
+  }
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -802,15 +944,16 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   ];
 
   return (
-    <div className="crm-theme min-h-screen bg-[#F4F3F9] text-gray-900 flex antialiased overflow-x-hidden relative">
+    <div className="crm-theme min-h-dvh bg-[#F4F3F9] text-gray-900 flex antialiased overflow-x-hidden relative">
       
       {/* 1. Left Dark Sidebar (Exact Admin CRM Architecture) */}
-      <aside className="w-64 bg-gradient-to-b from-[#0C0F17] via-[#090C12] to-[#06080D] border-r border-white/[0.08] text-white flex-shrink-0 flex flex-col justify-between p-4 hidden md:flex z-30 shadow-2xl">
+      <aside className="w-64 h-dvh sticky top-0 bg-gradient-to-b from-[#0C0F17] via-[#090C12] to-[#06080D] border-r border-white/[0.08] text-white flex-shrink-0 flex flex-col justify-between p-4 hidden md:flex z-30 shadow-2xl overflow-y-auto crm-scrollbar">
         <div>
           {/* Top Logo */}
-          <div
+          <button
+            type="button"
             onClick={() => setActiveTab('dashboard')}
-            className="flex items-center gap-3 px-3 py-4 cursor-pointer hover:opacity-90 transition-opacity mb-4 group"
+            className="w-full text-left flex items-center gap-3 px-3 py-4 cursor-pointer hover:opacity-90 transition-opacity mb-4 group rounded-2xl"
           >
             <div className="w-9 h-9 rounded-xl bg-[#CCFF00] text-black font-black italic flex items-center justify-center text-lg shadow-[0_0_15px_rgba(204,255,0,0.3)] group-hover:scale-105 transition-transform">
               A
@@ -823,7 +966,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                 Partner OS
               </span>
             </div>
-          </div>
+          </button>
 
           {/* Partner Tier Summary Badge */}
           <div className="mx-2 mb-4 p-3 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center gap-2.5">
@@ -898,12 +1041,12 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
           <div className="flex items-center justify-between px-3 py-2 bg-white/5 rounded-2xl border border-white/5 text-[11px]">
             <div className="flex items-center gap-2">
               <span className={`w-2 h-2 rounded-full ${store.isMySQLConnected ? 'bg-[#CCFF00] animate-pulse shadow-[0_0_6px_#CCFF00]' : 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.5)]'}`} />
-              <span className="text-gray-300 font-medium">{store.isMySQLConnected ? 'MySQL Cloud Sync' : 'Local Storage Engine'}</span>
+              <span className="text-gray-300 font-medium">{store.isMySQLConnected ? 'MySQL Cloud Sync' : 'MySQL Disconnected'}</span>
             </div>
             <button
               onClick={() => store.refreshFromCloud(false)}
               className="text-gray-400 hover:text-white p-1 hover:bg-white/10 rounded-lg transition-colors cursor-pointer btn-press"
-              title={store.isMySQLConnected ? 'Sync with MySQL cloud database' : 'Sync latest local storage records'}
+              title={store.isMySQLConnected ? 'Sync with MySQL cloud database' : 'Retry MySQL database sync'}
             >
               <RefreshCw size={12} className={store.isSyncing ? 'animate-spin text-[#CCFF00]' : ''} />
             </button>
@@ -924,17 +1067,18 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       </aside>
 
       {/* 2. Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 h-dvh overflow-hidden">
         
         {/* Floating Glass Island Top Header */}
         <div className="px-4 sm:px-6 pt-3 pb-1 z-20 sticky top-0">
-          <header className="glass-island h-14 rounded-2xl px-4 sm:px-5 flex items-center justify-between">
+          <header className="glass-island h-14 rounded-2xl px-3 sm:px-5 flex items-center justify-between gap-2">
             {/* Left Search / Action Area */}
-            <div className="flex items-center gap-3 flex-1 max-w-md">
+            <div className="flex items-center gap-3 flex-1 min-w-0 max-w-md">
               <div className="relative w-full">
                 <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
                   type="text"
+                  aria-label="Search referred clients, companies, or deals"
                   value={searchQuery}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
@@ -949,9 +1093,10 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
             </div>
 
             {/* Right Header Actions */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               {/* Quick Link Copy Button */}
               <button
+                type="button"
                 onClick={handleCopyLink}
                 className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-100/80 hover:bg-gray-200/80 text-gray-800 font-bold text-xs cursor-pointer transition-colors btn-press"
                 title="Copy tracking URL"
@@ -962,6 +1107,8 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
               {/* QR Code Quick Button */}
               <button
+                type="button"
+                aria-label="Show QR Code"
                 onClick={() => setIsQrModalOpen(true)}
                 className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-gray-100/80 hover:bg-gray-200/80 text-gray-700 font-semibold text-xs cursor-pointer transition-colors btn-press"
                 title="Show QR Code"
@@ -974,8 +1121,9 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
               <div className="relative">
                 <BorderBeam size="pulse-inner" colorVariant="sunset" strength={0.8} style={{ display: 'inline-block' }}>
                   <button
+                    type="button"
                     onClick={() => setIsSubmitModalOpen(true)}
-                    className="flex items-center gap-2 pl-3.5 pr-2 py-1.5 rounded-full bg-black hover:bg-gray-800 text-white font-bold text-xs shadow-md transition-all cursor-pointer btn-press group"
+                    className="flex items-center gap-1.5 sm:gap-2 pl-3 sm:pl-3.5 pr-1.5 sm:pr-2 py-1.5 rounded-full bg-black hover:bg-gray-800 text-white font-bold text-xs shadow-md transition-all cursor-pointer btn-press group whitespace-nowrap"
                   >
                     <span>Submit Intro</span>
                     <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center group-hover:bg-[#CCFF00] group-hover:text-black transition-colors">
@@ -986,14 +1134,21 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
               </div>
 
               {/* Notifications Bell */}
-              <div className="relative">
+              <div ref={notifContainerRef} className="relative">
                 <button
-                  onClick={() => setIsNotifDrawerOpen(!isNotifDrawerOpen)}
+                  type="button"
+                  aria-label="Partner alerts"
+                  aria-expanded={isNotifDrawerOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    setIsNotifDrawerOpen(prev => !prev);
+                  }}
                   className="p-2 rounded-xl bg-gray-100/80 hover:bg-gray-200/80 text-gray-600 transition-colors relative cursor-pointer btn-press"
                 >
                   <Bell size={17} />
                   {availablePendingPayout > 0 && (
-                    <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-emerald-500 rounded-full ring-2 ring-white shadow-xs" />
+                    <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-emerald-500 rounded-full ring-2 ring-white shadow-sm" />
                   )}
                 </button>
 
@@ -1006,7 +1161,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                       exit={{ opacity: 0, y: 8, scale: 0.96 }}
                       transition={{ type: 'spring', damping: 25, stiffness: 350 }}
                       style={{ transformOrigin: 'top right' }}
-                      className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-3xl p-4 shadow-2xl border border-gray-100 z-50 text-xs"
+                      className="absolute right-0 mt-2 w-[calc(100vw-2rem)] sm:w-96 max-w-sm bg-white rounded-3xl p-4 shadow-2xl border border-gray-100 z-50 text-xs"
                     >
                       <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                         <div>
@@ -1035,11 +1190,20 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                         ) : null}
 
                         <div className="p-3 rounded-2xl bg-gray-50 border border-gray-100">
-                          <span className="font-bold text-gray-900 text-xs block">Active Tier: {partnerTier.badgeLabel}</span>
+                          <span className="font-bold text-gray-900 text-xs block">Active Tier: {partnerTier.badgeLabel} ({effectivePartnerRateInfo.percentage}%)</span>
                           <p className="text-gray-500 text-[11px] mt-0.5">
-                            {partnerTier.nextTier ? `Refer ${partnerTier.dealsNeededForNextTier} more client to unlock ${partnerTier.nextTier} Tier (${partnerTier.nextTier === 'Gold' ? '20%' : '15%'})!` : 'You are at maximum Gold Tier (20%)!'}
+                            {partnerTier.nextTier
+                              ? `${(partnerTier.dealsNeededForNextTier || 0) > 0 ? `Refer ${partnerTier.dealsNeededForNextTier} more client or ` : ''}Grow monthly billing to unlock ${partnerTier.nextTier} Tier!`
+                              : `You are at the maximum ${partnerTier.badgeLabel} tier (${Math.round((partnerTier.commissionRate || 0.10) * 100)}%)!`}
                           </p>
                         </div>
+
+                        {(store.notifications || []).slice(0, 5).map(n => (
+                          <div key={n.id} className="p-3 rounded-2xl bg-blue-50/60 border border-blue-100">
+                            <span className="font-bold text-gray-900 text-[11px] block">{n.title}</span>
+                            <p className="text-gray-600 text-[11px] mt-0.5 leading-snug">{n.message}</p>
+                          </div>
+                        ))}
                       </div>
                     </motion.div>
                   )}
@@ -1047,12 +1211,19 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
               </div>
 
               {/* Partner Profile Pill */}
-              <div className="relative">
-                <div
-                  onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
-                  className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200/80 p-1.5 pr-3 rounded-full cursor-pointer transition-colors btn-press"
+              <div ref={profileContainerRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="Partner account menu"
+                  aria-expanded={isProfileMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => {
+                    setIsNotifDrawerOpen(false);
+                    setIsProfileMenuOpen(prev => !prev);
+                  }}
+                  className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200/80 p-1.5 sm:pr-3 rounded-full cursor-pointer transition-colors btn-press"
                 >
-                  <div className="w-8 h-8 rounded-full bg-black text-[#CCFF00] font-black italic flex items-center justify-center text-xs shadow-xs">
+                  <div className="w-8 h-8 rounded-full bg-black text-[#CCFF00] font-black italic flex items-center justify-center text-xs shadow-sm">
                     {partner.name.charAt(0).toUpperCase()}
                   </div>
                   <div className="hidden sm:block text-left">
@@ -1063,7 +1234,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                       {partnerTier.badgeLabel}
                     </span>
                   </div>
-                </div>
+                </button>
 
                 {/* Profile Popover */}
                 <AnimatePresence>
@@ -1074,7 +1245,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                       exit={{ opacity: 0, y: 8, scale: 0.96 }}
                       transition={{ type: 'spring', damping: 25, stiffness: 350 }}
                       style={{ transformOrigin: 'top right' }}
-                      className="absolute right-0 mt-2 w-72 bg-white rounded-3xl p-4 shadow-2xl border border-gray-100 z-50 text-xs"
+                      className="absolute right-0 mt-2 w-[calc(100vw-2rem)] sm:w-72 max-w-xs bg-white rounded-3xl p-4 shadow-2xl border border-gray-100 z-50 text-xs"
                     >
                       <div className="flex items-center gap-3 pb-3 border-b border-gray-100 mb-3">
                         <div className="w-10 h-10 rounded-2xl bg-black text-[#CCFF00] font-black italic flex items-center justify-center text-base shadow-sm">
@@ -1136,18 +1307,18 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
         <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-gray-200/80 px-2 py-1.5 flex items-center justify-around shadow-2xl">
           {[
             { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-            { id: 'referrals', label: 'Clients', icon: Users, count: myReferrals.length },
-            { id: 'payouts', label: 'Vault', icon: Wallet },
-            { id: 'toolkit', label: 'Toolkit', icon: Sparkles },
-            { id: 'settings', label: 'Settings', icon: CreditCard },
+            { id: 'referrals', label: 'Funnel', icon: Users, count: myReferrals.length },
+            { id: 'eod', label: 'EOD', icon: FileText, count: todayReport ? undefined : 1 },
+            { id: 'payouts', label: 'Vault', icon: Wallet, count: availablePendingPayout > 0 ? 1 : undefined },
           ].map(tab => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => { setActiveTab(tab.id as PartnerTab); setIsMobileMoreOpen(false); }}
-                className={`flex flex-col items-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all relative btn-press ${
+                className={`flex flex-col items-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all relative btn-press cursor-pointer ${
                   isActive ? 'text-black' : 'text-gray-400 hover:text-gray-700'
                 }`}
               >
@@ -1164,7 +1335,94 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
               </button>
             );
           })}
+
+          <button
+            type="button"
+            aria-expanded={isMobileMoreOpen}
+            aria-label="More partner sections"
+            onClick={() => setIsMobileMoreOpen(prev => !prev)}
+            className={`flex flex-col items-center py-1 px-3 rounded-xl text-[10px] font-bold transition-all btn-press cursor-pointer ${
+              isMobileMoreOpen ? 'text-black' : 'text-gray-400 hover:text-gray-700'
+            }`}
+          >
+            <Layers size={18} />
+            <span className="mt-0.5">More</span>
+            {isMobileMoreOpen && <span className="w-1 h-1 rounded-full bg-black mt-0.5" />}
+          </button>
         </div>
+
+        {/* Mobile "More" Drawer Sheet */}
+        <AnimatePresence>
+          {isMobileMoreOpen && (
+            <>
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setIsMobileMoreOpen(false)}
+                className="md:hidden fixed inset-0 bg-black/40 backdrop-blur-sm z-40"
+              />
+              <motion.div
+                initial={{ y: '100%' }}
+                animate={{ y: 0 }}
+                exit={{ y: '100%' }}
+                transition={{ type: 'spring', damping: 25, stiffness: 300 }}
+                className="md:hidden fixed bottom-14 left-0 right-0 z-50 bg-white rounded-t-3xl p-5 border-t border-gray-200 shadow-2xl max-h-[75dvh] overflow-y-auto space-y-4"
+              >
+                <div className="w-10 h-1 rounded-full bg-gray-300 mx-auto" />
+                <div>
+                  <h4 className="text-xs font-black uppercase tracking-wider text-gray-400 mb-3">Partner OS Sections</h4>
+                  <div className="grid grid-cols-2 gap-2">
+                    {navItems.map(item => {
+                      const Icon = item.icon;
+                      const isActive = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => { setActiveTab(item.id as PartnerTab); setIsMobileMoreOpen(false); }}
+                          className={`flex items-center justify-between gap-2 p-2.5 rounded-2xl text-xs font-bold text-left transition-all btn-press cursor-pointer ${
+                            isActive ? 'bg-black text-[#CCFF00]' : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon size={15} className={isActive ? 'text-[#CCFF00] shrink-0' : 'text-gray-400 shrink-0'} />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.count !== undefined && item.count > 0 && (
+                            <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${
+                              isActive ? 'bg-[#CCFF00] text-black' : 'bg-gray-200 text-gray-700'
+                            }`}>
+                              {item.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => { handleCopyLink(); setIsMobileMoreOpen(false); }}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold cursor-pointer"
+                  >
+                    <Share2 size={14} />
+                    <span>Copy Referral URL</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setIsQrModalOpen(true); setIsMobileMoreOpen(false); }}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold cursor-pointer"
+                  >
+                    <QrCode size={14} />
+                    <span>Show QR Card</span>
+                  </button>
+                </div>
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
 
         {/* Workspace Dynamic View Container */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pt-2 sm:pt-4 pb-24 md:pb-8 overflow-y-auto crm-scrollbar">
@@ -1725,7 +1983,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                                 <div className="flex items-center gap-3">
                                   <div className="text-right">
                                     <span className="text-xs font-mono font-bold text-gray-900 block">
-                                      ₹{Math.round((r.dealValue || 0) * partnerRate).toLocaleString('en-IN')} Cut
+                                      ₹{Math.round((r.dealValue || 0) * (r.commissionRate ? (r.commissionRate >= 1 ? r.commissionRate / 100 : r.commissionRate) : partnerRate)).toLocaleString('en-IN')} Est. Cut
                                     </span>
                                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-block mt-0.5 ${
                                       r.dealStatus === 'WON' || r.dealStatus === 'COMPLETED'
@@ -1848,9 +2106,11 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
             {/* ======================================================== */}
             {activeTab === 'referrals' && (
               <SopPipelineView
-                referrals={myReferrals}
+                referrals={filteredReferrals}
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
                 onOpenSubmitModal={() => setIsSubmitModalOpen(true)}
                 onOpenQualifyModal={(ref) => setSelectedReferralForQualify(ref)}
                 onOpenDemoModal={(ref) => setSelectedReferralForDemo(ref)}
@@ -2000,6 +2260,61 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                     ))
                   )}
                 </div>
+
+                {/* Weekly Call Coaching & Gametape Feedback (from AGX Leadership) */}
+                <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-gray-100">
+                    <div>
+                      <h4 className="font-extrabold text-base text-gray-900 font-['Outfit']">
+                        Weekly Call Coaching &amp; Gametape Feedback
+                      </h4>
+                      <p className="text-xs text-gray-500 mt-0.5">
+                        Scores and coaching notes from AGX leadership reviews of your prospecting &amp; discovery calls.
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-gray-100 text-gray-700">
+                      {(store.gametapeReviews || []).filter(g => g.partnerId === partner.id).length} Reviews
+                    </span>
+                  </div>
+
+                  {((store.gametapeReviews || []).filter(g => g.partnerId === partner.id)).length === 0 ? (
+                    <p className="text-xs text-gray-400 text-center py-4">
+                      No weekly gametape reviews published yet. Upload or link recorded discovery calls during coaching syncs.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {(store.gametapeReviews || [])
+                        .filter(g => g.partnerId === partner.id)
+                        .map(g => {
+                          const scoreVals = Object.values(g.scores || {}).filter((n): n is number => typeof n === 'number');
+                          const avgScore = scoreVals.length > 0
+                            ? (scoreVals.reduce((s, n) => s + n, 0) / scoreVals.length).toFixed(1)
+                            : 'N/A';
+                          return (
+                            <div key={g.id} className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-mono font-bold px-2 py-0.5 rounded-lg bg-black text-[#CCFF00]">
+                                    Avg Score: {avgScore} / 5.0
+                                  </span>
+                                  <span className="font-bold text-gray-900">{g.prospectBusiness}</span>
+                                  <span className="text-gray-400">({g.callDate}) by {g.reviewerName}</span>
+                                </div>
+                              </div>
+                              {g.overallNotes && (
+                                <p className="text-gray-700"><strong className="text-emerald-700">Leadership Review:</strong> {g.overallNotes}</p>
+                              )}
+                              {g.oneImprovementFocus && (
+                                <p className="text-gray-900 bg-white px-3 py-2 rounded-xl border border-gray-200">
+                                  <strong>Key Improvement Focus:</strong> {g.oneImprovementFocus}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2093,6 +2408,23 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                           </div>
                         )}
 
+                        {partner.payoutDetails?.paypalEmail && (
+                          <div className="p-3 rounded-2xl bg-gray-50 border border-gray-100">
+                            <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">PayPal Email</span>
+                            <span className="font-mono font-bold text-gray-900 break-all">{partner.payoutDetails.paypalEmail}</span>
+                          </div>
+                        )}
+
+                        {partner.payoutDetails?.swiftCode && (
+                          <div className="p-3 rounded-2xl bg-gray-50 border border-gray-100">
+                            <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">SWIFT / Wire Details</span>
+                            <span className="font-mono font-bold text-gray-900 block">{partner.payoutDetails.swiftCode}</span>
+                            {partner.payoutDetails.wireDetails && (
+                              <span className="font-mono text-[11px] text-gray-600 break-all">{partner.payoutDetails.wireDetails}</span>
+                            )}
+                          </div>
+                        )}
+
                         <div className="p-3 rounded-2xl bg-gray-50 border border-gray-100">
                           <span className="text-[10px] uppercase font-bold text-gray-400 block mb-0.5">PAN / Tax ID</span>
                           <span className="font-mono font-semibold text-gray-700">
@@ -2145,7 +2477,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                   p.status === 'Completed'
                                     ? 'bg-emerald-50 text-emerald-700'
-                                    : p.status === 'Failed'
+                                    : p.status === 'Failed' || p.status === 'Rejected'
                                     ? 'bg-rose-50 text-rose-700'
                                     : 'bg-amber-50 text-amber-700'
                                 }`}>
@@ -2198,25 +2530,44 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                 </div>
 
                 {/* Form Section */}
-                <form onSubmit={handleSaveProfileAndPayoutSettings} className="space-y-6">
+                <form onSubmit={handleSaveProfileAndPayoutSettings} noValidate className="space-y-6">
+                  {profileSaveError && (
+                    <div role="alert" className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span>{profileSaveError}</span>
+                    </div>
+                  )}
+                  {profileSaveSuccess && (
+                    <div role="status" className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-2">
+                      <CheckCircle2 size={15} className="shrink-0" />
+                      <span>{profileSaveSuccess}</span>
+                    </div>
+                  )}
                   {/* Card 1: Contact Coordinates */}
                   <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] space-y-4">
                     <h4 className="font-extrabold text-base text-gray-900">Partner Coordinates</h4>
                     
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Full Name *</label>
+                        <label htmlFor="partner-edit-name" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Full Name *</label>
                         <input
+                          id="partner-edit-name"
                           type="text"
                           required
+                          aria-invalid={Boolean(formValidationErrors.name)}
                           value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-medium"
+                          onChange={(e) => {
+                            setEditName(e.target.value);
+                            if (formValidationErrors.name) setFormValidationErrors(prev => ({ ...prev, name: '' }));
+                          }}
+                          className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-medium ${formValidationErrors.name ? 'border-rose-400' : 'border-gray-200'}`}
                         />
+                        {formValidationErrors.name && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.name}</p>}
                       </div>
                       <div>
-                        <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Company / Organization</label>
+                        <label htmlFor="partner-edit-company" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Company / Organization</label>
                         <input
+                          id="partner-edit-company"
                           type="text"
                           value={editCompany}
                           onChange={(e) => setEditCompany(e.target.value)}
@@ -2225,25 +2576,48 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                         />
                       </div>
                       <div>
-                        <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Phone / WhatsApp</label>
+                        <label htmlFor="partner-edit-phone" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Phone / WhatsApp</label>
                         <input
+                          id="partner-edit-phone"
                           type="tel"
+                          aria-invalid={Boolean(formValidationErrors.phone)}
                           value={editPhone}
-                          onChange={(e) => setEditPhone(e.target.value)}
+                          onChange={(e) => {
+                            setEditPhone(e.target.value);
+                            if (formValidationErrors.phone) setFormValidationErrors(prev => ({ ...prev, phone: '' }));
+                          }}
                           placeholder="+91 98765 43210"
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-medium"
+                          className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-medium ${formValidationErrors.phone ? 'border-rose-400' : 'border-gray-200'}`}
                         />
+                        {formValidationErrors.phone && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.phone}</p>}
                       </div>
                       <div>
-                        <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">PAN / Tax ID (Optional)</label>
+                        <label htmlFor="partner-edit-pan" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">PAN / Tax ID (Required for Payout)</label>
                         <input
+                          id="partner-edit-pan"
                           type="text"
+                          aria-invalid={Boolean(formValidationErrors.panTaxId)}
                           value={editPanTaxId}
-                          onChange={(e) => setEditPanTaxId(e.target.value.toUpperCase())}
+                          onChange={(e) => {
+                            setEditPanTaxId(e.target.value.toUpperCase());
+                            if (formValidationErrors.panTaxId) setFormValidationErrors(prev => ({ ...prev, panTaxId: '' }));
+                          }}
                           placeholder="ABCDE1234F"
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-mono font-bold"
+                          className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-mono font-bold ${formValidationErrors.panTaxId ? 'border-rose-400' : 'border-gray-200'}`}
                         />
+                        {formValidationErrors.panTaxId && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.panTaxId}</p>}
                       </div>
+                    </div>
+                    <div>
+                      <label htmlFor="partner-edit-bio" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Partner Bio / Territory Focus</label>
+                      <textarea
+                        id="partner-edit-bio"
+                        rows={2}
+                        value={editBio}
+                        onChange={(e) => setEditBio(e.target.value)}
+                        placeholder="Describe your industry network, city focus, or agency specialization..."
+                        className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-medium"
+                      />
                     </div>
                   </div>
 
@@ -2272,15 +2646,21 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                     {/* UPI Fields */}
                     {editPayoutMethod === 'UPI' && (
                       <div>
-                        <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">UPI ID (VPA) *</label>
+                        <label htmlFor="partner-edit-upi" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">UPI ID (VPA) *</label>
                         <input
+                          id="partner-edit-upi"
                           type="text"
                           required
+                          aria-invalid={Boolean(formValidationErrors.upiId)}
                           value={editUpiId}
-                          onChange={(e) => setEditUpiId(e.target.value)}
+                          onChange={(e) => {
+                            setEditUpiId(e.target.value);
+                            if (formValidationErrors.upiId) setFormValidationErrors(prev => ({ ...prev, upiId: '' }));
+                          }}
                           placeholder="yourname@okhdfcbank"
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-mono font-bold"
+                          className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-mono font-bold ${formValidationErrors.upiId ? 'border-rose-400' : 'border-gray-200'}`}
                         />
+                        {formValidationErrors.upiId && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.upiId}</p>}
                       </div>
                     )}
 
@@ -2292,42 +2672,62 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                           <input
                             type="text"
                             required
+                            aria-invalid={Boolean(formValidationErrors.bankName)}
                             value={editBankName}
-                            onChange={(e) => setEditBankName(e.target.value)}
+                            onChange={(e) => {
+                              setEditBankName(e.target.value);
+                              if (formValidationErrors.bankName) setFormValidationErrors(prev => ({ ...prev, bankName: '' }));
+                            }}
                             placeholder="HDFC Bank"
-                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-medium"
+                            className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white font-medium ${formValidationErrors.bankName ? 'border-rose-400' : 'border-gray-200'}`}
                           />
+                          {formValidationErrors.bankName && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.bankName}</p>}
                         </div>
                         <div>
                           <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Account Holder Name *</label>
                           <input
                             type="text"
                             required
+                            aria-invalid={Boolean(formValidationErrors.accountName)}
                             value={editAccountName}
-                            onChange={(e) => setEditAccountName(e.target.value)}
-                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-medium"
+                            onChange={(e) => {
+                              setEditAccountName(e.target.value);
+                              if (formValidationErrors.accountName) setFormValidationErrors(prev => ({ ...prev, accountName: '' }));
+                            }}
+                            className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white font-medium ${formValidationErrors.accountName ? 'border-rose-400' : 'border-gray-200'}`}
                           />
+                          {formValidationErrors.accountName && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.accountName}</p>}
                         </div>
                         <div>
                           <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Account Number *</label>
                           <input
                             type="text"
                             required
+                            aria-invalid={Boolean(formValidationErrors.accountNumber)}
                             value={editAccountNumber}
-                            onChange={(e) => setEditAccountNumber(e.target.value)}
-                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-mono font-bold"
+                            onChange={(e) => {
+                              setEditAccountNumber(e.target.value);
+                              if (formValidationErrors.accountNumber) setFormValidationErrors(prev => ({ ...prev, accountNumber: '' }));
+                            }}
+                            className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white font-mono font-bold ${formValidationErrors.accountNumber ? 'border-rose-400' : 'border-gray-200'}`}
                           />
+                          {formValidationErrors.accountNumber && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.accountNumber}</p>}
                         </div>
                         <div>
                           <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">IFSC Code *</label>
                           <input
                             type="text"
                             required
+                            aria-invalid={Boolean(formValidationErrors.ifsc)}
                             value={editIfsc}
-                            onChange={(e) => setEditIfsc(e.target.value.toUpperCase())}
+                            onChange={(e) => {
+                              setEditIfsc(e.target.value.toUpperCase());
+                              if (formValidationErrors.ifsc) setFormValidationErrors(prev => ({ ...prev, ifsc: '' }));
+                            }}
                             placeholder="HDFC0001234"
-                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-mono font-bold"
+                            className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white font-mono font-bold ${formValidationErrors.ifsc ? 'border-rose-400' : 'border-gray-200'}`}
                           />
+                          {formValidationErrors.ifsc && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.ifsc}</p>}
                         </div>
                       </div>
                     )}
@@ -2339,11 +2739,16 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                         <input
                           type="email"
                           required
+                          aria-invalid={Boolean(formValidationErrors.paypalEmail)}
                           value={editPaypalEmail}
-                          onChange={(e) => setEditPaypalEmail(e.target.value)}
+                          onChange={(e) => {
+                            setEditPaypalEmail(e.target.value);
+                            if (formValidationErrors.paypalEmail) setFormValidationErrors(prev => ({ ...prev, paypalEmail: '' }));
+                          }}
                           placeholder="billing@yourdomain.com"
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-medium"
+                          className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs focus:bg-white font-medium ${formValidationErrors.paypalEmail ? 'border-rose-400' : 'border-gray-200'}`}
                         />
+                        {formValidationErrors.paypalEmail && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.paypalEmail}</p>}
                       </div>
                     )}
 
@@ -2351,40 +2756,85 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                     {editPayoutMethod === 'Wire' && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
+                          <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Beneficiary Bank Name</label>
+                          <input
+                            type="text"
+                            value={editBankName}
+                            onChange={(e) => setEditBankName(e.target.value)}
+                            placeholder="e.g. Citibank NA"
+                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-medium"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Account Holder Name</label>
+                          <input
+                            type="text"
+                            value={editAccountName}
+                            onChange={(e) => setEditAccountName(e.target.value)}
+                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white font-medium"
+                          />
+                        </div>
+                        <div>
                           <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">SWIFT / BIC Code *</label>
                           <input
                             type="text"
                             required
+                            aria-invalid={Boolean(formValidationErrors.swiftCode)}
                             value={editSwiftCode}
-                            onChange={(e) => setEditSwiftCode(e.target.value.toUpperCase())}
-                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs font-mono font-bold"
+                            onChange={(e) => {
+                              setEditSwiftCode(e.target.value.toUpperCase());
+                              if (formValidationErrors.swiftCode) setFormValidationErrors(prev => ({ ...prev, swiftCode: '' }));
+                            }}
+                            placeholder="CITIUS33XXX"
+                            className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs font-mono font-bold ${formValidationErrors.swiftCode ? 'border-rose-400' : 'border-gray-200'}`}
                           />
+                          {formValidationErrors.swiftCode && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.swiftCode}</p>}
                         </div>
                         <div>
-                          <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">IBAN / Wire Details *</label>
+                          <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">IBAN / Account Number *</label>
                           <input
                             type="text"
                             required
-                            value={editWireDetails}
-                            onChange={(e) => setEditWireDetails(e.target.value)}
-                            className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs font-mono"
+                            aria-invalid={Boolean(formValidationErrors.wireDetails)}
+                            value={editWireDetails || editAccountNumber}
+                            onChange={(e) => {
+                              setEditWireDetails(e.target.value);
+                              if (!editAccountNumber) setEditAccountNumber(e.target.value);
+                              if (formValidationErrors.wireDetails) setFormValidationErrors(prev => ({ ...prev, wireDetails: '' }));
+                            }}
+                            className={`w-full px-3.5 py-2 rounded-xl bg-gray-50 border text-gray-900 text-xs font-mono ${formValidationErrors.wireDetails ? 'border-rose-400' : 'border-gray-200'}`}
                           />
+                          {formValidationErrors.wireDetails && <p className="text-[11px] text-rose-600 font-semibold mt-1">{formValidationErrors.wireDetails}</p>}
                         </div>
                       </div>
                     )}
 
                     {/* Preferences */}
-                    <div className="pt-3 border-t border-gray-100 flex items-center justify-between">
+                    <div className="pt-3 border-t border-gray-100 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
                       <div>
-                        <span className="text-xs font-bold text-gray-900 block">WhatsApp Payout Notifications</span>
-                        <span className="text-[11px] text-gray-400">Receive instant alerts when commission disbursements execute.</span>
+                        <label htmlFor="partner-auto-payout-threshold" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Auto-Payout Threshold (₹)</label>
+                        <input
+                          id="partner-auto-payout-threshold"
+                          type="number"
+                          min={1000}
+                          step={500}
+                          value={editAutoPayoutThreshold}
+                          onChange={(e) => setEditAutoPayoutThreshold(Math.max(1000, Number(e.target.value) || 1000))}
+                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-mono font-bold"
+                        />
                       </div>
-                      <input
-                        type="checkbox"
-                        checked={editNotifyOnWhatsApp}
-                        onChange={(e) => setEditNotifyOnWhatsApp(e.target.checked)}
-                        className="w-4 h-4 accent-black cursor-pointer"
-                      />
+                      <div className="flex items-center justify-between pt-2 sm:pt-4">
+                        <div>
+                          <span className="text-xs font-bold text-gray-900 block">WhatsApp Payout Notifications</span>
+                          <span className="text-[11px] text-gray-400">Receive instant alerts when disbursements execute.</span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={editNotifyOnWhatsApp}
+                          onChange={(e) => setEditNotifyOnWhatsApp(e.target.checked)}
+                          className="w-4 h-4 accent-black cursor-pointer"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -2416,39 +2866,71 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                       : 'Set a password to log into the Partner Portal directly with your email.'}
                   </p>
 
-                  <form onSubmit={handleUpdatePassword} className="space-y-4">
+                  <form onSubmit={handleUpdatePassword} noValidate className="space-y-4">
+                    {passwordError && (
+                      <div role="alert" className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                        <AlertCircle size={14} className="shrink-0" />
+                        <span>{passwordError}</span>
+                      </div>
+                    )}
+                    {passwordSuccess && (
+                      <div role="status" className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center gap-2">
+                        <CheckCircle2 size={14} className="shrink-0" />
+                        <span>{passwordSuccess}</span>
+                      </div>
+                    )}
                     {hasExistingPassword && (
                       <div>
                         <label htmlFor="portal-current-password" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Current Password *</label>
-                        <input
-                          id="portal-current-password"
-                          name="current-password"
-                          type="password"
-                          required
-                          autoComplete="current-password"
-                          enterKeyHint="next"
-                          value={currentPassword}
-                          onChange={(e) => setCurrentPassword(e.target.value)}
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white"
-                        />
+                        <div className="relative">
+                          <input
+                            id="portal-current-password"
+                            name="current-password"
+                            type={showCurrentPassword ? 'text' : 'password'}
+                            required
+                            autoComplete="current-password"
+                            enterKeyHint="next"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            className="w-full pl-3.5 pr-10 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCurrentPassword(prev => !prev)}
+                            aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 p-1 cursor-pointer"
+                          >
+                            {showCurrentPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                       </div>
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label htmlFor="portal-new-password" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">New Password *</label>
-                        <input
-                          id="portal-new-password"
-                          name="new-password"
-                          type="password"
-                          required
-                          autoComplete="new-password"
-                          enterKeyHint="next"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="Min 8 characters"
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white"
-                        />
+                        <div className="relative">
+                          <input
+                            id="portal-new-password"
+                            name="new-password"
+                            type={showNewPassword ? 'text' : 'password'}
+                            required
+                            autoComplete="new-password"
+                            enterKeyHint="next"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            placeholder="Min 8 characters"
+                            className="w-full pl-3.5 pr-10 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword(prev => !prev)}
+                            aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 p-1 cursor-pointer"
+                          >
+                            {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                         {passwordStrength.label && (
                           <div className="mt-1 flex items-center gap-2 text-[10px]">
                             <span className="text-gray-400">Strength:</span>
@@ -2459,17 +2941,27 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
                       <div>
                         <label htmlFor="portal-confirm-password" className="text-[11px] font-bold uppercase text-gray-500 block mb-1">Confirm Password *</label>
-                        <input
-                          id="portal-confirm-password"
-                          name="confirm-password"
-                          type="password"
-                          required
-                          autoComplete="new-password"
-                          enterKeyHint="done"
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white"
-                        />
+                        <div className="relative">
+                          <input
+                            id="portal-confirm-password"
+                            name="confirm-password"
+                            type={showConfirmPassword ? 'text' : 'password'}
+                            required
+                            autoComplete="new-password"
+                            enterKeyHint="done"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            className="w-full pl-3.5 pr-10 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPassword(prev => !prev)}
+                            aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 p-1 cursor-pointer"
+                          >
+                            {showConfirmPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -2506,7 +2998,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           : 'bg-amber-50 text-amber-700 border-amber-200'
                       }`}>
-                        {partner.termsAccepted ? 'Signed & Active (v1.0)' : 'Action Required'}
+                        {partner.termsAccepted ? `Signed & Active (v${partner.termsVersion || '1.0'})` : 'Action Required'}
                       </span>
                     </div>
                   </div>
@@ -2545,124 +3037,129 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       {/* ======================================================== */}
       {/* MODAL 1: SUBMIT CLIENT INTRO                             */}
       {/* ======================================================== */}
-      <AnimatePresence>
-        {isSubmitModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="w-full max-w-lg p-6 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-2xl space-y-4"
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+      {isSubmitModalOpen && (
+        <NativeModal
+          isOpen={isSubmitModalOpen}
+          onClose={() => setIsSubmitModalOpen(false)}
+          titleId="partner-submit-intro-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="w-full max-w-lg max-h-[90dvh] overflow-y-auto crm-scrollbar p-5 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div>
+                <h3 id="partner-submit-intro-title" className="text-lg font-black text-gray-900 font-['Outfit']">Submit Client Introduction</h3>
+                <p className="text-xs text-gray-400">Earn {partnerRatePercent}% on every cleared contract milestone.</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsSubmitModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black cursor-pointer transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReferral} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <h3 className="text-lg font-black text-gray-900 font-['Outfit']">Submit Client Introduction</h3>
-                  <p className="text-xs text-gray-400">Earn {partnerRatePercent}% on every cleared contract milestone.</p>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Contact Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newClientName}
+                    onChange={(e) => setNewClientName(e.target.value)}
+                    placeholder="e.g. John Doe"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black font-medium"
+                  />
                 </div>
-                <button
-                  onClick={() => setIsSubmitModalOpen(false)}
-                  className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black cursor-pointer transition-colors"
-                >
-                  ✕
-                </button>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Company / Business Name *</label>
+                  <input
+                    type="text"
+                    value={newClientCompany}
+                    onChange={(e) => setNewClientCompany(e.target.value)}
+                    placeholder="e.g. Apex Motors / Skyline Tours"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black font-medium"
+                  />
+                </div>
               </div>
 
-              <form onSubmit={handleSubmitReferral} className="space-y-3.5 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Contact Name *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newClientName}
-                      onChange={(e) => setNewClientName(e.target.value)}
-                      placeholder="e.g. John Doe"
-                      className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-none focus:border-black font-medium"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Company / Business Name *</label>
-                    <input
-                      type="text"
-                      value={newClientCompany}
-                      onChange={(e) => setNewClientCompany(e.target.value)}
-                      placeholder="e.g. Apex Motors / Skyline Tours"
-                      className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-hidden focus:border-black font-medium"
-                    />
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">City / Location</label>
+                  <input
+                    type="text"
+                    value={newClientCity}
+                    onChange={(e) => setNewClientCity(e.target.value)}
+                    placeholder="e.g. Bhopal, Indore, Pune"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black font-medium"
+                  />
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">City / Location</label>
-                    <input
-                      type="text"
-                      value={newClientCity}
-                      onChange={(e) => setNewClientCity(e.target.value)}
-                      placeholder="e.g. Bhopal, Indore, Pune"
-                      className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-hidden focus:border-black font-medium"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Phone / WhatsApp</label>
-                    <input
-                      type="tel"
-                      value={newClientPhone}
-                      onChange={(e) => setNewClientPhone(e.target.value)}
-                      placeholder="+91 98765 43210"
-                      className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-hidden focus:border-black font-medium"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Email (Optional)</label>
-                    <input
-                      type="email"
-                      value={newClientEmail}
-                      onChange={(e) => setNewClientEmail(e.target.value)}
-                      placeholder="owner@business.com"
-                      className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-hidden focus:border-black font-medium"
-                    />
-                  </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Phone / WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={newClientPhone}
+                    onChange={(e) => setNewClientPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black font-medium"
+                  />
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Relevant AGX Product *</label>
-                    <CustomSelect
-                      value={newProjectType}
-                      onChange={(val) => setNewProjectType(val)}
-                      options={AGX_PRODUCT_CATEGORIES.map(p => ({
-                        value: p.id,
-                        label: p.name,
-                        description: p.tagline
-                      }))}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Client Budget Expectation *</label>
-                    <CustomSelect
-                      value={newBudgetOption}
-                      onChange={(val) => setNewBudgetOption(val)}
-                      options={CLIENT_BUDGET_OPTIONS.map(opt => ({
-                        value: opt,
-                        label: opt
-                      }))}
-                    />
-                  </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Email (Optional)</label>
+                  <input
+                    type="email"
+                    value={newClientEmail}
+                    onChange={(e) => setNewClientEmail(e.target.value)}
+                    placeholder="owner@business.com"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black font-medium"
+                  />
                 </div>
+              </div>
 
-                {newBudgetOption === 'Custom Specific Budget' && (
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Specific Estimated Amount (₹)</label>
-                    <input
-                      type="number"
-                      value={newCustomDealValue}
-                      onChange={(e) => setNewCustomDealValue(e.target.value)}
-                      placeholder="e.g. 75000"
-                      className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white focus:outline-hidden focus:border-black font-mono font-bold"
-                    />
-                  </div>
-                )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Relevant AGX Product *</label>
+                  <CustomSelect
+                    value={newProjectType}
+                    onChange={(val) => setNewProjectType(val)}
+                    options={AGX_PRODUCT_CATEGORIES.map(p => ({
+                      value: p.id,
+                      label: p.name,
+                      description: p.tagline
+                    }))}
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Client Budget Expectation *</label>
+                  <CustomSelect
+                    value={newBudgetOption}
+                    onChange={(val) => setNewBudgetOption(val)}
+                    options={CLIENT_BUDGET_OPTIONS.map(opt => ({
+                      value: opt,
+                      label: opt
+                    }))}
+                  />
+                </div>
+              </div>
+
+              {newBudgetOption === 'Custom Specific Budget' && (
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">Specific Estimated Amount (₹)</label>
+                  <input
+                    type="number"
+                    value={newCustomDealValue}
+                    onChange={(e) => setNewCustomDealValue(e.target.value)}
+                    placeholder="e.g. 75000"
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 border border-gray-200 text-gray-900 text-xs focus:bg-white outline-none focus:border-black font-mono font-bold"
+                  />
+                </div>
+              )}
 
                 {/* Real-time Commission Policy Preview */}
                 <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-between text-xs">
@@ -2763,33 +3260,37 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                 </div>
               </form>
             </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+        </NativeModal>
+      )}
 
       {/* ======================================================== */}
       {/* MODAL 2: REQUEST PAYOUT                                  */}
       {/* ======================================================== */}
-      <AnimatePresence>
-        {isPayoutModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="w-full max-w-md p-6 rounded-3xl bg-white border border-gray-200 shadow-2xl space-y-4"
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-                <h3 className="text-lg font-black text-gray-900 font-['Outfit']">
-                  Request Commission Payout
-                </h3>
-                <button
-                  onClick={() => setIsPayoutModalOpen(false)}
-                  className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
+      {isPayoutModalOpen && (
+        <NativeModal
+          isOpen={isPayoutModalOpen}
+          onClose={() => setIsPayoutModalOpen(false)}
+          titleId="partner-request-payout-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto crm-scrollbar p-6 rounded-3xl bg-white border border-gray-200 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <h3 id="partner-request-payout-title" className="text-lg font-black text-gray-900 font-['Outfit']">
+                Request Commission Payout
+              </h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setIsPayoutModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
 
               <div className="p-4 rounded-2xl bg-[#0C0F17] text-white flex justify-between items-center shadow-inner">
                 <span className="text-xs text-white/70 font-semibold">Available in Vault:</span>
@@ -2809,7 +3310,11 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                         <button
                           key={pct}
                           type="button"
-                          onClick={() => setPayoutRequestAmount(String(Math.floor(availablePendingPayout * pct)))}
+                          onClick={() => {
+                            const raw = Math.floor(availablePendingPayout * pct);
+                            const nextVal = pct === 0.5 && availablePendingPayout >= 1000 ? Math.max(1000, raw) : raw;
+                            setPayoutRequestAmount(String(nextVal));
+                          }}
                           className="px-2 py-0.5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-700 font-mono font-bold cursor-pointer"
                         >
                           {pct === 1 ? '100% (Max)' : `${pct * 100}%`}
@@ -2869,66 +3374,70 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                   </button>
                 </div>
               </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+          </motion.div>
+        </NativeModal>
+      )}
 
       {/* ======================================================== */}
       {/* MODAL 3: QR CODE PREVIEW                                 */}
       {/* ======================================================== */}
-      <AnimatePresence>
-        {isQrModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="w-full max-w-sm p-6 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-2xl flex flex-col items-center text-center space-y-4"
-            >
-              <div className="w-full flex justify-end">
-                <button
-                  onClick={() => setIsQrModalOpen(false)}
-                  className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div className="w-12 h-12 rounded-2xl bg-black text-[#CCFF00] font-black italic flex items-center justify-center text-xl shadow-md">
-                A
-              </div>
-
-              <div>
-                <h3 className="text-lg font-black uppercase text-gray-900 font-['Outfit']">Partner QR Code</h3>
-                <p className="text-xs text-gray-400 mt-0.5">
-                  Scan to open your personalized referral landing page.
-                </p>
-              </div>
-
-              {/* QR Image Box */}
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 shadow-xs">
-                <img
-                  src={qrImageUrl}
-                  alt="Partner Referral QR Code"
-                  className="w-52 h-52 rounded-lg"
-                />
-              </div>
-
-              <span className="text-xs font-mono font-bold text-gray-900 bg-gray-100 px-3 py-1 rounded-full">
-                Code: {partner.referralCode}
-              </span>
-
+      {isQrModalOpen && (
+        <NativeModal
+          isOpen={isQrModalOpen}
+          onClose={() => setIsQrModalOpen(false)}
+          titleId="partner-qr-modal-title"
+          backdropClassName="backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto crm-scrollbar p-6 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-2xl flex flex-col items-center text-center space-y-4"
+          >
+            <div className="w-full flex justify-end">
               <button
-                onClick={handleCopyLink}
-                className="w-full py-2.5 rounded-xl bg-black text-white text-xs font-bold transition-colors cursor-pointer hover:bg-gray-800"
+                type="button"
+                aria-label="Close QR preview"
+                onClick={() => setIsQrModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black cursor-pointer"
               >
-                {copiedLink ? 'Link Copied!' : 'Copy Referral URL'}
+                <X size={16} />
               </button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+            </div>
+
+            <div className="w-12 h-12 rounded-2xl bg-black text-[#CCFF00] font-black italic flex items-center justify-center text-xl shadow-md">
+              A
+            </div>
+
+            <div>
+              <h3 id="partner-qr-modal-title" className="text-lg font-black uppercase text-gray-900 font-['Outfit']">Partner QR Code</h3>
+              <p className="text-xs text-gray-400 mt-0.5">
+                Scan to open your personalized referral landing page.
+              </p>
+            </div>
+
+            {/* QR Image Box */}
+            <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 shadow-sm">
+              <img
+                src={qrImageUrl}
+                alt="Partner Referral QR Code"
+                className="w-52 h-52 rounded-lg"
+              />
+            </div>
+
+            <span className="text-xs font-mono font-bold text-gray-900 bg-gray-100 px-3 py-1 rounded-full">
+              Code: {partner.referralCode}
+            </span>
+
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className="w-full py-2.5 rounded-xl bg-black text-white text-xs font-bold transition-colors cursor-pointer hover:bg-gray-800"
+            >
+              {copiedLink ? 'Link Copied!' : 'Copy Referral URL'}
+            </button>
+          </motion.div>
+        </NativeModal>
+      )}
 
       {/* ======================================================== */}
       {/* MANDATORY / REVIEW: PARTNER TERMS & LEGAL AGREEMENT MODAL*/}

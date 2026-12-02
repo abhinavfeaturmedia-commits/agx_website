@@ -64,7 +64,7 @@ export async function createClient(params: {
     const { data, error } = await supabase.from('clients').insert([newClient]).select().single();
     if (error) return formatError('Failed to create client', error);
 
-    // If converted from a lead, link and update lead status to WON
+    // If converted from a lead, link and update lead status to WON and reconcile ledger balance
     if (params.lead_id) {
       await supabase
         .from('leads')
@@ -75,6 +75,11 @@ export async function createClient(params: {
         })
         .eq('id', params.lead_id);
     }
+
+    const { withTransaction, reconcileClientTotalValue } = await import('../financialSync.js');
+    await withTransaction(({ query, execute }) =>
+      reconcileClientTotalValue({ clientId: data.id, query, execute })
+    ).catch(() => null);
 
     return formatSuccess(`Client "${params.company}" (${params.name}) created successfully with ID ${data.id}`, data);
   } catch (err) {

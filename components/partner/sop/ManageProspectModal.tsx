@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, Building, Phone, Mail, MapPin, Calendar, Clock, ShieldCheck,
@@ -10,10 +10,12 @@ import {
 import {
   PartnerReferral, LeadStageSop, LEAD_STAGES_SOP,
   AgxProductCategory, AGX_PRODUCT_CATEGORIES,
-  CLIENT_BUDGET_OPTIONS
+  CLIENT_BUDGET_OPTIONS, SOP_STAGE_TO_DEAL_STATUS, normalizeCommissionRate
 } from '../../../types/crm';
 import { toast } from '../../../lib/toastStore';
 import { CustomSelect } from '../../ui/CustomSelect';
+import { CustomDatePicker } from '../../ui/CustomDatePicker';
+import { NativeModal } from '../../ui/NativeModal';
 
 interface ManageProspectModalProps {
   referral: PartnerReferral;
@@ -49,13 +51,22 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
   const [city, setCity] = useState(referral.city || '');
   
   const [productCategory, setProductCategory] = useState<AgxProductCategory>(
-    referral.productCategory || 'AI Automation Workflow'
+    referral.productCategory || AGX_PRODUCT_CATEGORIES[0].id
   );
+  const normalizeBudgetOption = (rawBudget?: string, val?: number) => {
+    if (rawBudget && (CLIENT_BUDGET_OPTIONS as readonly string[]).includes(rawBudget)) {
+      return rawBudget;
+    }
+    if ((rawBudget && /^₹/.test(rawBudget)) || (val && val > 0)) {
+      return 'Custom Specific Budget';
+    }
+    return 'To be determined (After Call & Quotation)';
+  };
   const [budgetRange, setBudgetRange] = useState<string>(
-    referral.budgetRange || (referral.dealValue ? 'Custom Specific Budget' : 'To be determined (After Call & Quotation)')
+    normalizeBudgetOption(referral.budgetRange, referral.dealValue)
   );
   const [customBudgetAmount, setCustomBudgetAmount] = useState<string>(
-    referral.dealValue ? String(referral.dealValue) : ''
+    referral.dealValue ? String(referral.dealValue) : (referral.budgetRange?.startsWith('₹') ? referral.budgetRange.replace(/[^0-9]/g, '') : '')
   );
   const [problemIdentified, setProblemIdentified] = useState(referral.problemIdentified || '');
   const [currentProcess, setCurrentProcess] = useState(referral.currentProcess || 'Excel Sheets & WhatsApp');
@@ -64,14 +75,44 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
     referral.sopStage || (referral.dealStatus === 'WON' ? 'Won — Advance Received' : 'Prospect Identified')
   );
   const [dealStatus, setDealStatus] = useState(referral.dealStatus || 'NEW');
+  const [dealValueInput, setDealValueInput] = useState<string>(String(referral.dealValue || 0));
+  const [dealValueReason, setDealValueReason] = useState<string>('');
   const [nextAction, setNextAction] = useState(referral.nextAction || '');
   const [nextFollowUpDate, setNextFollowUpDate] = useState(referral.nextFollowUpDate || '');
   const [followUpCadenceDay, setFollowUpCadenceDay] = useState(referral.followUpCadenceDay || 1);
   const [notes, setNotes] = useState(referral.notes || '');
 
-  // Financial values (Governed exclusively by AGX Corporate Finance — Read-Only for Partner)
-  const dealValue = referral.dealValue || 0;
+  useEffect(() => {
+    if (!isOpen) return;
+    setClientName(referral.clientName || '');
+    setCompany(referral.company || '');
+    setClientPhone(referral.clientPhone || '');
+    setClientEmail(referral.clientEmail || '');
+    setCity(referral.city || '');
+    setProductCategory(referral.productCategory || AGX_PRODUCT_CATEGORIES[0].id);
+    setBudgetRange(normalizeBudgetOption(referral.budgetRange, referral.dealValue));
+    setCustomBudgetAmount(
+      referral.dealValue
+        ? String(referral.dealValue)
+        : (referral.budgetRange?.startsWith('₹') ? referral.budgetRange.replace(/[^0-9]/g, '') : '')
+    );
+    setProblemIdentified(referral.problemIdentified || '');
+    setCurrentProcess(referral.currentProcess || 'Excel Sheets & WhatsApp');
+    setSopStage(referral.sopStage || (referral.dealStatus === 'WON' ? 'Won — Advance Received' : 'Prospect Identified'));
+    setDealStatus(referral.dealStatus || 'NEW');
+    setDealValueInput(String(referral.dealValue || 0));
+    setDealValueReason('');
+    setNextAction(referral.nextAction || '');
+    setNextFollowUpDate(referral.nextFollowUpDate || '');
+    setFollowUpCadenceDay(referral.followUpCadenceDay || 1);
+    setNotes(referral.notes || '');
+  }, [referral, isOpen]);
+
+  const savedDealValue = referral.dealValue || 0;
+  const parsedDealValueInput = Number(dealValueInput);
+  const dealValue = Number.isFinite(parsedDealValueInput) && parsedDealValueInput >= 0 ? parsedDealValueInput : savedDealValue;
   const cashCollectedAmount = referral.cashCollectedAmount ?? referral.totalPaid ?? 0;
+  const canEditDealValue = !referral.clientId && cashCollectedAmount === 0;
 
   // UTR / Client Payment Report State
   const [showUtrForm, setShowUtrForm] = useState(false);
@@ -82,8 +123,8 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Calculation helpers (Strict Read-Only)
-  const effectiveRate = referral.commissionRate || partnerRate || 0.10;
+  // Calculation helpers
+  const effectiveRate = normalizeCommissionRate(referral.commissionRate, partnerRate);
   const pendingPayment = Math.max(0, dealValue - cashCollectedAmount);
   const commissionEarned = Math.round(cashCollectedAmount * effectiveRate);
   const potentialTotalCommission = Math.round(dealValue * effectiveRate);
@@ -94,14 +135,22 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
 
   const handleStageChange = (newStage: LeadStageSop) => {
     setSopStage(newStage);
-    if (newStage === 'Won — Advance Received') {
-      setDealStatus('WON');
-    } else if (newStage === 'Lost') {
-      setDealStatus('LOST');
-    } else if (newStage === 'Qualified') {
-      setDealStatus('QUALIFIED');
-    } else if (['Demo Scheduled', 'Demo Completed', 'Proposal Requested', 'Proposal Sent', 'Negotiation / Decision Pending'].includes(newStage)) {
-      if (dealStatus === 'NEW') setDealStatus('CONTACTED');
+    const syncedStatus = SOP_STAGE_TO_DEAL_STATUS[newStage] || 'CONTACTED';
+    setDealStatus(syncedStatus);
+  };
+
+  const handleDealStatusClick = (nextStatus: 'NEW' | 'CONTACTED' | 'QUALIFIED' | 'PROPOSAL SENT' | 'WON' | 'LOST') => {
+    setDealStatus(nextStatus);
+    if (nextStatus === 'WON') setSopStage('Won — Advance Received');
+    else if (nextStatus === 'LOST') setSopStage('Lost');
+    else if (nextStatus === 'PROPOSAL SENT' && SOP_STAGE_TO_DEAL_STATUS[sopStage] !== 'PROPOSAL SENT') {
+      setSopStage('Proposal Sent');
+    } else if (nextStatus === 'QUALIFIED' && SOP_STAGE_TO_DEAL_STATUS[sopStage] !== 'QUALIFIED') {
+      setSopStage('Qualified');
+    } else if (nextStatus === 'NEW' && SOP_STAGE_TO_DEAL_STATUS[sopStage] !== 'NEW') {
+      setSopStage('Prospect Identified');
+    } else if (nextStatus === 'CONTACTED' && SOP_STAGE_TO_DEAL_STATUS[sopStage] !== 'CONTACTED') {
+      setSopStage('Conversation Established');
     }
   };
 
@@ -121,9 +170,15 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
     setNotes(updatedNotes);
 
     onUpdate(referral.id, {
+      utrSubmission: {
+        amount: Number(utrAmount),
+        utrNumber: utrNumber.trim(),
+        paymentDate: utrDate,
+        notes: utrBankNotes.trim() || undefined
+      },
       notes: updatedNotes,
       updatedAt: new Date().toISOString()
-    });
+    } as any);
 
     toast.success('Payment Report Submitted', 'AGX Corporate Accounts notified. Verified funds will reflect in cash collected automatically.');
     setShowUtrForm(false);
@@ -140,7 +195,24 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
       return;
     }
 
-    // Save only operational & relationship fields. Financials remain governed by AGX Accounts.
+    const customNum = budgetRange === 'Custom Specific Budget' && Number(customBudgetAmount) > 0 ? Number(customBudgetAmount) : undefined;
+    const targetDealValue = canEditDealValue
+      ? (dealValue !== savedDealValue ? dealValue : (customNum !== undefined && customNum !== savedDealValue ? customNum : savedDealValue))
+      : savedDealValue;
+    const isDealValueEdited = canEditDealValue && targetDealValue !== savedDealValue;
+
+    if (isDealValueEdited && !dealValueReason.trim()) {
+      toast.warning('Adjustment Reason Required', 'Please enter a short reason for changing the quoted deal value.');
+      setActiveTab('financials');
+      return;
+    }
+
+    let finalNotes = notes.trim();
+    if (isDealValueEdited) {
+      const auditLine = `[Deal Value Adjusted ${new Date().toLocaleDateString('en-IN')}: ₹${savedDealValue.toLocaleString('en-IN')} → ₹${targetDealValue.toLocaleString('en-IN')} | Reason: ${dealValueReason.trim()}]`;
+      finalNotes = finalNotes ? `${finalNotes}\n${auditLine}` : auditLine;
+    }
+
     const updates: Partial<PartnerReferral> = {
       clientName: clientName.trim(),
       company: company.trim() || undefined,
@@ -149,7 +221,8 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
       city: city.trim() || undefined,
       productCategory,
       projectType: productCategory,
-      budgetRange: budgetRange === 'Custom Specific Budget' && customBudgetAmount ? `₹${Number(customBudgetAmount).toLocaleString('en-IN')}` : budgetRange,
+      budgetRange: budgetRange,
+      dealValue: isDealValueEdited ? targetDealValue : undefined,
       problemIdentified: problemIdentified.trim() || undefined,
       currentProcess: currentProcess.trim() || undefined,
       sopStage,
@@ -157,7 +230,7 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
       nextAction: nextAction.trim() || undefined,
       nextFollowUpDate: nextFollowUpDate || undefined,
       followUpCadenceDay: Number(followUpCadenceDay) || 1,
-      notes: notes.trim() || undefined,
+      notes: finalNotes || undefined,
       updatedAt: new Date().toISOString()
     };
 
@@ -173,18 +246,23 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-xs">
+    <NativeModal
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="manage-prospect-modal-title"
+      backdropClassName="backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 12 }}
-        className="w-full max-w-3xl max-h-[92vh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[92dvh] flex flex-col bg-white rounded-3xl border border-gray-200 shadow-2xl overflow-hidden"
       >
         {/* TOP HEADER */}
         <div className="p-5 border-b border-gray-100 bg-gradient-to-r from-gray-50 via-white to-gray-50 flex items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-extrabold text-lg text-gray-900 font-['Outfit']">
+              <span id="manage-prospect-modal-title" className="font-extrabold text-lg text-gray-900 font-['Outfit']">
                 {clientName || 'Prospect Overview'}
               </span>
               <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${stageMeta.color}`}>
@@ -203,6 +281,8 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
           </div>
 
           <button
+            type="button"
+            aria-label="Close prospect modal"
             onClick={onClose}
             className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 hover:text-black transition-colors cursor-pointer shrink-0"
           >
@@ -490,11 +570,11 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
                     Overall Deal Status
                   </label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {(['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL SENT', 'WON', 'IN PROGRESS', 'COMPLETED', 'LOST'] as const).map(status => (
+                    {(['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL SENT', 'WON', 'LOST'] as const).map(status => (
                       <button
                         key={status}
                         type="button"
-                        onClick={() => setDealStatus(status)}
+                        onClick={() => handleDealStatusClick(status)}
                         className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border transition-colors cursor-pointer text-center ${
                           dealStatus === status
                             ? 'bg-black text-white border-black shadow-xs'
@@ -527,11 +607,10 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
                   <label className="text-[11px] font-bold uppercase text-gray-500 block mb-1">
                     Next Follow-up Date
                   </label>
-                  <input
-                    type="date"
+                  <CustomDatePicker
+                    ariaLabel="Next Follow-up Date"
                     value={nextFollowUpDate}
-                    onChange={e => setNextFollowUpDate(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-gray-50 border border-gray-200 text-xs font-semibold focus:outline-hidden focus:border-black"
+                    onChange={val => setNextFollowUpDate(val)}
                   />
                 </div>
 
@@ -633,16 +712,49 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
 
                 {/* Read-Only Ledger Breakdown */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 rounded-xl bg-gray-50 border border-gray-100 space-y-1">
-                    <span className="text-[10px] font-bold uppercase text-gray-400 block">
-                      Contractual Deal Value
-                    </span>
-                    <span className="text-sm font-extrabold text-gray-900 font-mono block">
-                      {dealValue > 0 ? `₹${dealValue.toLocaleString('en-IN')}` : 'Quotation / Invoice Pending'}
-                    </span>
+                  <div className="p-3 rounded-xl bg-gray-50 border border-gray-100 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase text-gray-400 block">
+                        Contractual Deal Value
+                      </span>
+                      {!canEditDealValue && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-gray-200 text-gray-600">
+                          Locked after cash/conversion
+                        </span>
+                      )}
+                    </div>
+                    {canEditDealValue ? (
+                      <div className="space-y-1.5">
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-500">₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={500}
+                            aria-label="Estimated Deal Value (INR)"
+                            value={dealValueInput}
+                            onChange={e => setDealValueInput(e.target.value)}
+                            className="w-full pl-6 pr-3 py-1.5 rounded-lg bg-white border border-gray-200 text-sm font-extrabold font-mono text-gray-900 focus:outline-hidden focus:border-black"
+                          />
+                        </div>
+                        {dealValue !== savedDealValue && (
+                          <input
+                            type="text"
+                            value={dealValueReason}
+                            onChange={e => setDealValueReason(e.target.value)}
+                            placeholder="Reason for deal value change * (logged in audit notes)"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] font-semibold text-gray-900 placeholder-amber-700/70 focus:outline-hidden focus:border-black"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-sm font-extrabold text-gray-900 font-mono block">
+                        {dealValue > 0 ? `₹${dealValue.toLocaleString('en-IN')}` : 'Quotation / Invoice Pending'}
+                      </span>
+                    )}
                     <span className="text-[10px] text-gray-500 block">
                       {dealValue > 0
-                        ? 'Official commercial scope agreed with client'
+                        ? 'Commercial scope synced with lead estimation'
                         : `Client Budget: ${referral.budgetRange || budgetRange || 'To be decided after call'}`}
                     </span>
                   </div>
@@ -774,11 +886,11 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
                         <label className="text-[10px] font-bold uppercase text-gray-500 block mb-1">
                           Transfer Date
                         </label>
-                        <input
-                          type="date"
+                        <CustomDatePicker
+                          ariaLabel="Transfer Date"
                           value={utrDate}
-                          onChange={e => setUtrDate(e.target.value)}
-                          className="w-full px-3 py-1.5 rounded-xl bg-white border border-gray-200 text-xs font-semibold focus:outline-hidden focus:border-black"
+                          onChange={val => setUtrDate(val)}
+                          triggerClassName="bg-white py-1.5"
                         />
                       </div>
 
@@ -895,9 +1007,9 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
                       AGX Engineering Demo Handoff
                     </span>
                   </div>
-                  {referral.demoScheduledAt ? (
+                  {(referral.demoScheduledAt || referral.demoRequestId || ['Demo Scheduled', 'Demo Completed'].includes(referral.sopStage || '')) ? (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
-                      Scheduled
+                      {referral.sopStage === 'Demo Completed' ? 'Completed' : 'Scheduled'}
                     </span>
                   ) : (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
@@ -919,7 +1031,7 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
                   className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs border border-amber-300 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Calendar size={13} />
-                  <span>{referral.demoScheduledAt ? 'Update Demo Request' : 'Schedule AGX Demo Handoff'}</span>
+                  <span>{(referral.demoScheduledAt || referral.demoRequestId) ? 'Update Demo Request' : 'Schedule AGX Demo Handoff'}</span>
                 </button>
               </div>
 
@@ -980,6 +1092,6 @@ export const ManageProspectModal: React.FC<ManageProspectModalProps> = ({
         </div>
 
       </motion.div>
-    </div>
+    </NativeModal>
   );
 };

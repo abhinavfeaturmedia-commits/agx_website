@@ -46,12 +46,32 @@ export async function checkDbConnection() {
     connection.release();
     isConnected = true;
     lastError = null;
-    return { connected: true, database: dbConfig.database, host: dbConfig.host };
+    return { connected: true, database: dbConfig.database, host: dbConfig.host, mode: 'MySQL' };
   } catch (err) {
     isConnected = false;
     lastError = err.message;
     return { connected: false, error: err.message, host: dbConfig.host, database: dbConfig.database };
   }
+}
+
+const DATETIME_STRING_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
+
+export function normalizeMysqlTimestamps(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeMysqlTimestamps(item));
+  }
+  if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (typeof v === 'string' && DATETIME_STRING_RE.test(v)) {
+        out[k] = `${v.slice(0, 10)}T${v.slice(11)}Z`;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+  return value;
 }
 
 /**
@@ -61,8 +81,8 @@ export async function query(sql, params = []) {
   if (!pool) {
     throw new Error('Database pool not initialized');
   }
-  const [rows, fields] = await pool.query(sql, params);
-  return rows;
+  const [rows] = await pool.query(sql, params);
+  return normalizeMysqlTimestamps(rows);
 }
 
 /**
@@ -74,6 +94,37 @@ export async function execute(sql, params = []) {
   }
   const [result] = await pool.execute(sql, params);
   return result;
+}
+
+/**
+ * Run operations atomically inside an InnoDB transaction (BEGIN / COMMIT / ROLLBACK)
+ */
+export async function withTransaction(work) {
+  if (!pool) {
+    throw new Error('Database pool not initialized');
+  }
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const txQuery = async (sql, params = []) => {
+      const [rows] = await conn.query(sql, params);
+      return normalizeMysqlTimestamps(rows);
+    };
+    const txExecute = async (sql, params = []) => {
+      const [result] = await conn.execute(sql, params);
+      return result;
+    };
+    const result = await work({ query: txQuery, execute: txExecute, connection: conn });
+    await conn.commit();
+    return result;
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch {}
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export function getDbStatus() {
@@ -90,6 +141,8 @@ export default {
   pool,
   query,
   execute,
+  withTransaction,
+  normalizeMysqlTimestamps,
   checkDbConnection,
   getDbStatus
 };
